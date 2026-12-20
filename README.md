@@ -4,11 +4,17 @@
 
 用一句话许愿，让大模型生成一个**单文件 HTML 小应用**，在 Android 本地 WebView 里直接运行；不满意可以继续改需求或直接改源码，也能把模块导出成 JSON 带走。
 
+本项目为「需求即服务」的落地实践，Requirement as a Service，简称 RaaS。需求出现，服务围绕需求即时产生。服务不是提前写死的功能集合，而是为了这一次需求，临时组织出来的能力。
+一句话理解：需求是起点。服务按需产生，也随需改变。软件不再先于需求存在，而是因需求而出现。
+
 > 当前版本：`1.3.3`（versionCode 72）· Android 8.0+（minSdk 26）· 个人项目，未上架应用商店。
 
 ## English overview
 
 ModuleForge is an Android-native shell (Kotlin + Jetpack Compose) that turns a plain-language wish into a self-contained HTML/JS module and runs it locally in a sandboxed WebView.
+
+This project is a practical implementation of "Requirement as a Service", abbreviated as RaaS. When a requirement emerges, a service is generated instantly around it. A service is not a predefined set of fixed features, but a dynamically assembled capability built for that specific requirement.
+In short: the requirement is the starting point. Services are created on demand and evolve as requirements change. Software no longer exists ahead of requirements; it comes into being because of them.
 
 The host calls an OpenAI-compatible LLM (DashScope by default) to stream a single-file HTML app, stores it in the app's private storage, and serves it through `WebViewAssetLoader` under a secure `https://appassets.androidplatform.net` origin. A semantic matcher first checks whether an existing module already satisfies the wish, so repeated wishes do not generate duplicates. The injected `window.native` bridge exposes key-value storage, LLM calls, file saving, clipboard and toast to the page, while API keys never leave the native side. Everything runs on-device; there is no telemetry.
 
