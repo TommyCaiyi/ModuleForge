@@ -1,0 +1,9 @@
+# Android SDK 路径（必填）
+sdk.dir=/path/to/Android/Sdk
+
+# release 签名配置（构建 release 包时必填；也可以改用 MF_SIGNING_* 环境变量）
+# 口令与 keystore 不随源码包分发，请使用你自己的 keystore，并把这个文件排除在版本库之外。
+signing.storeFile=/absolute/path/to/your-keystore.jks
+signing.storePassword=your-store-password
+signing.keyAlias=your-key-alias
+signing.keyPassword=your-key-password
