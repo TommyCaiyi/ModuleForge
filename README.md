@@ -7,7 +7,7 @@
 本项目为「需求即服务」的落地实践，Requirement as a Service，简称 RaaS。需求出现，服务围绕需求即时产生。服务不是提前写死的功能集合，而是为了这一次需求，临时组织出来的能力。
 一句话理解：需求是起点。服务按需产生，也随需改变。软件不再先于需求存在，而是因需求而出现。
 
-> 当前版本：`1.3.3`（versionCode 72）· Android 8.0+（minSdk 26）· 个人项目，未上架应用商店。
+> 当前版本：`1.3.3`（versionCode 72）· Android 8.0+（minSdk 26）· 个人项目，未上架应用商店，请从Release中下载APK安装包。
 
 ## English overview
 
