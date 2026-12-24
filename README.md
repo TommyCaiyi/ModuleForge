@@ -276,7 +276,7 @@ ModuleForge/
 
 本项目使用 [MIT License](LICENSE)，版权归 Copyright (c) 2026 Tommy 所有。
 
-第三方依赖（AndroidX / Jetpack Compose、OkHttp、Robolectric、MockWebServer 等）保留各自的许可证，使用与分发时请一并遵守。
+第三方依赖（AndroidX / Jetpack Compose、OkHttp、Robolectric、MockWebServer 等）保留各自的许可证，使用与分发时请一并遵守。详见：THIRD_PARTY_NOTICES.md
 
 ## 致谢
 
