@@ -1,26 +1,20 @@
 # 愿望魔方 · ModuleForge
 
-[English overview](#english-overview) · [工作流](#工作流) · [功能](#功能) · [快速开始](#快速开始) · [安全与隐私](#安全与隐私)
-
 用一句话许愿，让大模型生成一个**单文件 HTML 小应用**，在 Android 本地 WebView 里直接运行；不满意可以继续改需求或直接改源码，也能把模块导出成 JSON 带走。
+本项目为「需求即服务」的落地实践，Requirement as a Service，简称 RaaS。需求出现，服务围绕需求即时产生。服务不是提前写死的功能集合，而是为了这一次需求，临时组织出来的能力。 一句话理解：需求是起点。服务按需产生，也随需改变。软件不再先于需求存在，而是因需求而出现。
 
-本项目为「需求即服务」的落地实践，Requirement as a Service，简称 RaaS。需求出现，服务围绕需求即时产生。服务不是提前写死的功能集合，而是为了这一次需求，临时组织出来的能力。
-一句话理解：需求是起点。服务按需产生，也随需改变。软件不再先于需求存在，而是因需求而出现。
+> 当前版本：`1.3.9`（versionCode 78）· Android 8.0+（minSdk 26）· MIT License · 个人项目，未上架应用商店，请从发行版中下载APK安装包。
 
-> 当前版本：`1.3.3`（versionCode 72）· Android 8.0+（minSdk 26）· 个人项目，未上架应用商店，请从Release中下载APK安装包。
+## 本仓库（GitHub 镜像）
 
-## English overview
-
-ModuleForge is an Android-native shell (Kotlin + Jetpack Compose) that turns a plain-language wish into a self-contained HTML/JS module and runs it locally in a sandboxed WebView.
-
-This project is a practical implementation of "Requirement as a Service", abbreviated as RaaS. When a requirement emerges, a service is generated instantly around it. A service is not a predefined set of fixed features, but a dynamically assembled capability built for that specific requirement.
-In short: the requirement is the starting point. Services are created on demand and evolve as requirements change. Software no longer exists ahead of requirements; it comes into being because of them.
-
-The host calls an OpenAI-compatible LLM (DashScope by default) to stream a single-file HTML app, stores it in the app's private storage, and serves it through `WebViewAssetLoader` under a secure `https://appassets.androidplatform.net` origin. A semantic matcher first checks whether an existing module already satisfies the wish, so repeated wishes do not generate duplicates. The injected `window.native` bridge exposes key-value storage, LLM calls, file saving, clipboard and toast to the page, while API keys never leave the native side. Everything runs on-device; there is no telemetry.
+- 克隆地址：`git clone https://github.com/TommyCaiyi/ModuleForge.git`
+- 默认分支：`main`
+- 平台说明：GitHub 侧用于主仓库与发行版分发，可在此提交 Issue / Pull Request；
+  发行版（Release）附件提供已签名 APK，源码与 Gitee 镜像保持一致。
 
 ## 工作流
 
-```
+```text
 许愿（可附参考图）
    │
    ├─ 语义匹配现有模块 ── 命中 → 直接打开该模块（愿望文本可复制到剪贴板）
@@ -42,7 +36,7 @@ The host calls an OpenAI-compatible LLM (DashScope by default) to stream a singl
 
 **生成与匹配**
 
-- 自然语言许愿生成单文件模块，流式输出、可取消、失败给出可读原因；
+- 自然语言许愿生成单文件模块，流式输出、可取消、失败给出可读原因；状态面板在模型思考阶段显示「思考中」，收到第一个正文增量后切换为「生成中」（生成与修改链路一致，不显示字符计数）；
 - 生成前做语义匹配：命中现成模块就提示打开，不重复生成；未命中自动落到生成流程；
 - 参考图：最多 4 张图片（JPG / PNG / WebP / GIF），本地压缩后随请求发送，支持多模态模型；
 - 改需求：把旧源码与新增要求一起交给模型做最小必要修改，而不是重写整个模块。
@@ -51,7 +45,7 @@ The host calls an OpenAI-compatible LLM (DashScope by default) to stream a singl
 
 - 键值存储：`window.native.getItem / setItem / removeItem / clear / keys`，按模块 id 隔离；
 - 模块内 AI：`window.native.ai(opts)`，Base URL、模型、API Key 全部留在原生侧，支持流式增量与取消；
-- 文件保存：`window.native.saveFile(opts)` 与 `<a download>` / `blob:` / `data:` 下载，走系统 SAF；
+- 文件保存：`window.native.saveFile(opts)` 与 `<a download>` / `blob:` / `data:` 下载，走系统文件选择器；
 - 剪贴板：`window.native.clipboard.readText()` / `writeText(text)`，读取仅限 App 前台；
 - 相机、麦克风：标准 `getUserMedia`，由原生权限回调授权；
 - 定位：标准 `navigator.geolocation`；
@@ -84,54 +78,27 @@ The host calls an OpenAI-compatible LLM (DashScope by default) to stream a singl
 
 ## 架构
 
-```mermaid
-flowchart TB
-    subgraph UI["Compose / Activity"]
-        Home[首页·许愿]
-        List[模块列表 / 清理]
-        Setting[设置]
-        Bare[BareModuleActivity 裸页运行]
-        Run[Compose 运行页（回退）]
-    end
-
-    VM[AppViewModel<br/>StateFlow 单一状态源]
-
-    subgraph LLM["llm"]
-        Gen[ModuleGenerator<br/>提示词 / 流式 / 解析]
-        Chat[ChatClient<br/>模块内对话]
-        Search[DashScopeSearch / WebSearch]
-    end
-
-    subgraph DATA["data"]
-        Repo[ModuleRepository<br/>索引 + 原子写]
-        Bundle[ModuleBundle<br/>JSON 导入导出]
-        SettingsStore[SettingsStore<br/>API Key 加密]
-    end
-
-    subgraph WEB["web"]
-        Host[ModuleWebHost<br/>设置 / 注入 / 网络策略]
-        Shell[BridgeShell<br/>window.native]
-        AI[AiHost / ClipboardBridge / Tts / Media]
-    end
-
-    Home --> VM
-    List --> VM
-    Setting --> VM
-    VM --> Gen
-    VM --> Repo
-    VM --> Bundle
-    VM --> SettingsStore
-    Bare --> Host
-    Run --> Host
-    Host --> Shell
-    Host --> AI
-    AI --> Chat
-    Gen --> Search
-    Gen --> Repo
+```text
+Compose UI（首页 / 模块列表 / 设置 / 运行页）
+        ↓
+AppViewModel（StateFlow 单一状态源）
+        ├─ ModuleGenerator / WishAdvisor ─→ OpenAI 兼容接口（SSE 流式）
+        ├─ ModuleRepository ─→ filesDir/modules（索引 + 原子写）
+        ├─ ModuleBundle ─→ 单模块 / 整库 JSON 导入导出
+        └─ ModuleWebHost + BridgeShell ─→ WebView（window.native）
 ```
 
 依赖方向：`ui → llm / data / web`，`web → llm / data`，`llm → data`，`data` 不反向依赖上层。
 运行页有两条链路（独立 Activity 的裸 WebView 与 Compose 回退页），设置、脚本注入、网络策略统一由 `ModuleWebHost` 提供，行为一致。
+
+## 下载与版本
+
+- 构建产物见本仓库的发行版页面。
+- 当前版本：`1.3.9`（versionCode 78），APK 文件名 `ModuleForge-1.3.9-release.apk`。
+- APK SHA-256：`c861338ee9f999637782232c6c847631737af7cccc4f34d5a19db839feacbc19`。
+- 签名证书 SHA-256：`380fe88fd38ed4f9dea4b7c488ae7722d784a50e47989b170ecba06192d6a4a0`。
+- 系统要求：Android 8.0 及以上（minSdk 26）。
+- 应用不内置模型 API Key，首次使用需要在「设置」里填写自己的 Base URL、模型与 API Key。
 
 ## 快速开始
 
@@ -223,12 +190,18 @@ ModuleForge/
 在 App「设置」页填写：
 
 - **Base URL**：OpenAI 兼容的 `/chat/completions` 服务地址，默认 `https://dashscope.aliyuncs.com/compatible-mode/v1`；
-- **模型**：默认 `qwen-plus`，可换成任意兼容模型（多模态需支持 `image_url`）；
+- **模型**：默认 `deepseek-v4.1-flash`，可换成任意兼容模型（多模态需支持 `image_url`）；
 - **API Key**：只保存在本机，App 不内置任何 Key。
 
 「保存并测试」会先测文本连通，再发一张小图测试多模态，便于区分网络、鉴权与模型能力问题。
 
-**联网搜索**：生成请求会带 DashScope 的搜索参数；服务端不支持时按「强制搜索 → 普通搜索 → 关闭搜索」逐级降级，不会因此中断生成。
+**联网搜索**：按协议协商，不按厂商域名或模型名判断。
+
+1. 首选 **Responses 协议**：`POST {Base URL}/responses`，请求体带 `tools: [{"type": "web_search"}]`，流式解析 `response.output_text.delta`；Qwen、DeepSeek、GLM、Kimi（如 `glm-5.2` / `glm-5.3` / `kimi-k3` / `kimi-k3.1-pro`）在百炼文档中都以这种方式支持联网搜索；
+2. 被拒（404/405 或明确 4xx）时回退 **Chat Completions**：`enable_search: true` + `search_options: {search_strategy: "max", forced_search: true}`；
+3. 再失败则降级为**不带搜索的普通流式生成**，并在提示里给出服务端状态码与响应片段。
+
+协议选择按 `endpoint|model` 缓存：成功的形态复用；只有明确 4xx「不支持」才写入缓存，超时或断连不缓存。Responses 使用独立客户端（连接 15s、读空闲 60s），超时立即回退，不会让生成长时间空等。
 
 **Key 的存储**：优先写入 `EncryptedSharedPreferences`；设备密钥库不可用时不会明文落盘，只在本次进程内存中保存，并在设置页提示重启后需重新填写。
 
@@ -261,13 +234,13 @@ ModuleForge/
 - 仅支持 Android（minSdk 26），没有 iOS / 桌面端；
 - 不同系统与 WebView 版本对 ES 模块、WebGL、媒体自动播放的支持存在差异，旧 WebView 上部分模块可能无法运行；
 - 生成质量取决于模型能力与提示词，复杂交互仍可能需要手动改源码；
-- 没有 instrumentation 测试与真机自动化：WebView 真实渲染、文件选择器、SAF 保存对话框需要人工验证；
+- 没有 instrumentation 测试与真机自动化：WebView 真实渲染、文件选择器、系统保存对话框需要人工验证；
 - 进程被系统回收后会恢复到原页面并保留草稿，但正在进行的生成请求会中断；
-- 个别 ROM 的密钥库不可用时，API Key 只在本次运行内有效。
+- 个别系统的密钥库不可用时，API Key 只在本次运行内有效。
 
 ## 贡献
 
-- 通过 Issue 反馈问题（附 Android 版本、WebView 版本、复现步骤与日志）或直接提交 PR；
+- 通过本仓库的 Issue 反馈问题（附 Android 版本、WebView 版本、复现步骤与日志），或直接提交 Pull Request；
 - 提交前请先跑 `./gradlew testDebugUnitTest`，保持现有测试全绿；
 - 不要提交任何密钥、keystore、`local.properties` 或真实 API Key；
 - 代码风格与现有实现保持一致，改动尽量聚焦单一问题。
@@ -276,7 +249,9 @@ ModuleForge/
 
 本项目使用 [MIT License](LICENSE)，版权归 Copyright (c) 2026 Tommy 所有。
 
-第三方依赖（AndroidX / Jetpack Compose、OkHttp、Robolectric、MockWebServer 等）保留各自的许可证，使用与分发时请一并遵守。详见：THIRD_PARTY_NOTICES.md
+第三方依赖（AndroidX / Jetpack Compose、OkHttp、Robolectric、MockWebServer 等）保留各自的许可证，使用与分发时请一并遵守。
+
+完整的组件清单、版本与许可证文本指向仓库根目录的 **`THIRD_PARTY_NOTICES.md`**（License Notices，随仓库与发行版一并提供）。
 
 ## 致谢
 

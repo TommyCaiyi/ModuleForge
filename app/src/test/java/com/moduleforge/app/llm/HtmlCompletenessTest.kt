@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+
 /**
  * 半截 HTML 不许落库：
  * 1. 完整性判定要能识别「缺少 </html>」与「脚本标签没闭合」；

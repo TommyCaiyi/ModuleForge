@@ -42,8 +42,8 @@ android {
         applicationId = "com.moduleforge.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 72
-        versionName = "1.3.3"
+        versionCode = 78
+        versionName = "1.3.9"
     }
 
     signingConfigs {
@@ -88,7 +88,6 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
 

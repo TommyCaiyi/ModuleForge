@@ -13,6 +13,7 @@ import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 
+
 /**
  * ChatClient 必须是真正的逐行流式：每个 SSE 事件到达就回调，而不是整包读完再一次性回调。
  *
@@ -36,9 +37,9 @@ class ChatClientStreamTimingTest {
 
     private fun settings() = LlmSettings(
         baseUrl = server.url("/compatible-mode/v1").toString(),
-        model = "qwen-plus",
+        model = "deepseek-v4.1-flash",
         apiKey = "sk-test",
-    )
+    ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
 
     private fun messages(): JSONArray =
         JSONArray().put(JSONObject().put("role", "user").put("content", "你好"))

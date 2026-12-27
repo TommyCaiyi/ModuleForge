@@ -1127,7 +1127,7 @@ private fun GenerationProgressCard(
                 TextButton(onClick = onCancel) { Text("取消") }
             }
             Text(
-                text = "已用时 ${elapsedSec}s · 正文 ${progress.contentChars} 字 · 思考 ${progress.reasoningChars} 字",
+                text = "${progress.stageLabel} · 已用时 ${elapsedSec}s",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

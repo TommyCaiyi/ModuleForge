@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+
 /** 许愿前的「有没有现成模块」匹配：提示词、解析与各种降级路径。 */
 class ModuleMatcherTest {
 
@@ -36,9 +37,9 @@ class ModuleMatcherTest {
 
     private fun settings(apiKey: String = "sk-test-key") = LlmSettings(
         baseUrl = server.url("/compatible-mode/v1").toString(),
-        model = "qwen-plus",
+        model = "deepseek-v4.1-flash",
         apiKey = apiKey,
-    )
+    ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
 
     private fun completion(content: String): String {
         val message = JSONObject().apply {
@@ -46,7 +47,7 @@ class ModuleMatcherTest {
             put("content", content)
         }
         return JSONObject().apply {
-            put("model", "qwen-plus")
+            put("model", "deepseek-v4.1-flash")
             put("choices", JSONArray().put(
                 JSONObject().apply {
                     put("index", 0)
@@ -68,7 +69,7 @@ class ModuleMatcherTest {
     private fun enqueueSse(content: String) {
         val delta = JSONObject().apply { put("content", content) }
         val event = JSONObject().apply {
-            put("model", "qwen-plus")
+            put("model", "deepseek-v4.1-flash")
             put(
                 "choices",
                 JSONArray().put(
@@ -106,9 +107,9 @@ class ModuleMatcherTest {
         assertEquals("Bearer sk-test-key", recorded.getHeader("Authorization"))
 
         val body = JSONObject(recorded.body.readUtf8())
-        assertEquals("qwen-plus", body.getString("model"))
+        assertEquals("deepseek-v4.1-flash", body.getString("model"))
         assertTrue(body.getBoolean("stream"))
-        assertEquals("json_object", body.getJSONObject("response_format").getString("type"))
+        assertFalse(body.has("response_format"))
         // 匹配只需要语义判断，不带联网搜索，也不影响生成的参数
         assertFalse(body.has("enable_search"))
         assertFalse(body.has("max_tokens"))
@@ -225,24 +226,6 @@ class ModuleMatcherTest {
             assertTrue(message.contains("API Key"))
             assertTrue(message.contains("401"))
         }
-    }
-
-    @Test
-    fun `retries without response_format when gateway rejects it`() = runBlocking {
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"unsupported response_format"}}""")
-        )
-        enqueueCompletion("""{"match":true,"id":"mod-ledger","reason":"就是记账"}""")
-
-        val outcome = ModuleGenerator().matchExistingModule(settings(), "记录每天开销", candidates)
-
-        val first = nextBody()
-        val second = nextBody()
-        assertTrue(first.has("response_format"))
-        assertFalse(second.has("response_format"))
-        assertFalse(second.has("enable_search"))
-        assertEquals(MatchOutcome.Hit("mod-ledger", "记账本", "就是记账"), outcome)
     }
 
     @Test

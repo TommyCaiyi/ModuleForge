@@ -19,7 +19,7 @@ data class LlmSettings(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        const val DEFAULT_MODEL = "qwen-plus"
+        const val DEFAULT_MODEL = "deepseek-v4.1-flash"
     }
 }
 

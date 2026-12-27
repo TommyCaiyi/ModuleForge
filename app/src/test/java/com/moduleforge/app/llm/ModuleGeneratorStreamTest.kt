@@ -18,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 
+
 class ModuleGeneratorStreamTest {
 
     private lateinit var server: MockWebServer
@@ -39,13 +40,13 @@ class ModuleGeneratorStreamTest {
     }
 
     private fun settings(
-        model: String = "qwen-plus",
+        model: String = "deepseek-v4.1-flash",
         pathPrefix: String = "/compatible-mode/v1",
     ) = LlmSettings(
         baseUrl = server.url(pathPrefix).toString(),
         model = model,
         apiKey = "sk-test-key",
-    )
+    ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
 
     private fun deltaEvent(
         content: String? = null,
@@ -61,7 +62,7 @@ class ModuleGeneratorStreamTest {
             put("finish_reason", finishReason ?: JSONObject.NULL)
         }
         return JSONObject().apply {
-            put("model", "qwen-plus")
+            put("model", "deepseek-v4.1-flash")
             put("choices", JSONArray().put(choice))
         }.toString()
     }
@@ -82,6 +83,34 @@ class ModuleGeneratorStreamTest {
     }
 
     private fun nextBody(): JSONObject = JSONObject(server.takeRequest().body.readUtf8())
+
+    @Test
+    fun `stage label stays thinking until the first content delta`() {
+        assertEquals("思考中", GenerationProgress(reasoningChars = 120, reasoningTail = "想想").stageLabel)
+        assertEquals("生成中", GenerationProgress(contentChars = 1, contentTail = "{").stageLabel)
+        assertEquals("生成中", GenerationProgress(contentChars = 900, reasoningChars = 300).stageLabel)
+    }
+
+    @Test
+    fun `chat stream switches stage once from thinking to generating`() = runBlocking {
+        val half = moduleJson.length / 2
+        val events = arrayOf(
+            deltaEvent(reasoning = "先规划页面结构…"),
+            deltaEvent(reasoning = "再写样式与脚本。"),
+            deltaEvent(content = moduleJson.take(half)),
+            deltaEvent(content = moduleJson.drop(half)),
+            deltaEvent(finishReason = "stop"),
+        )
+        enqueueSse(sse(*events))
+
+        val stages = ArrayList<String>()
+        ModuleGenerator().generateStream(settings(), "做一个番茄钟") { stages.add(it.stageLabel) }
+
+        assertTrue("应当有进度回调", stages.isNotEmpty())
+        assertEquals("思考中", stages.first())
+        assertEquals(listOf("思考中", "生成中"), stages.distinct())
+        assertEquals("只切换一次", 1, stages.zipWithNext().count { (a, b) -> a != b })
+    }
 
     @Test
     fun `streams deltas and reports live progress`() = runBlocking {
@@ -167,7 +196,7 @@ class ModuleGeneratorStreamTest {
         )
 
         val result = ModuleGenerator().generateStream(
-            settings(model = "qwen-plus", pathPrefix = "/dashscope/compatible-mode/v1"),
+            settings(model = "deepseek-v4.1-flash", pathPrefix = "/dashscope/compatible-mode/v1"),
             "做一个番茄钟",
         ) {}
 
@@ -191,7 +220,7 @@ class ModuleGeneratorStreamTest {
                 .setHeader("Content-Type", "application/json")
                 .setBody(
                     JSONObject().apply {
-                        put("model", "qwen-plus")
+                        put("model", "deepseek-v4.1-flash")
                         put(
                             "choices",
                             JSONArray().put(
@@ -258,7 +287,7 @@ class ModuleGeneratorStreamTest {
             val message = e.message.orEmpty()
             assertTrue(message.contains("不是合法 JSON"))
             assertTrue(message.contains("本次已尝试"))
-            assertTrue(message.contains("response_format"))
+            assertTrue(message.contains("enable_search"))
         }
     }
 

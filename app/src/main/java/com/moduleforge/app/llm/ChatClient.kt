@@ -32,7 +32,7 @@ class ChatException(message: String) : Exception(message)
  *  - 服务端忽略 stream 直接返回整段 JSON 时按普通响应解析；
  *  - 错误区分「HTTP 错误 / 返回为空 / 内容不合法」，并带状态码与截断后的响应片段。
  */
-class ChatClient {
+class ChatClient(private val responsesReadSeconds: Long = RESPONSES_READ_SECONDS) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -41,6 +41,13 @@ class ChatClient {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    /** Responses 专用：连接 15s、读空闲 60s，超时立刻回退，不拖着主流程。 */
+    private val responsesClient = OkHttpClient.Builder()
+        .connectTimeout(RESPONSES_CONNECT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(responsesReadSeconds, TimeUnit.SECONDS)
+        .writeTimeout(RESPONSES_CONNECT_SECONDS, TimeUnit.SECONDS)
+        .build()
 
     suspend fun complete(
         settings: LlmSettings,
@@ -54,79 +61,175 @@ class ChatClient {
             throw ChatException("messages 不能为空。")
         }
 
-        var emitted = false
-        var search = SearchMode.FORCED
-        // 最多三次：强制搜索 → 普通搜索 → 完全关闭，逐级兼容不支持搜索的服务端
-        repeat(3) {
-            val payload = JSONObject().apply {
-                put("model", settings.model)
-                put("messages", messages)
-                put("stream", true)
-                DashScopeSearch.apply(this, search)
-            }
-            val request = Request.Builder()
-                .url(settings.endpoint)
-                .addHeader("Authorization", "Bearer ${settings.apiKey}")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            // 页面取消 / 卸载时立刻掐断连接，而不是等流读完
-            val call = client.newCall(request)
-            val watcher = CoroutineScope(currentCoroutineContext())
-                .launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        call.cancel()
-                    }
-                }
+        // 协议协商：Responses + web_search → Chat Completions + enable_search → 普通请求
+        var protocol = ApiProtocols.initial(settings)
+        var rejection: String? = null
+        while (true) {
             try {
-                val response = try {
-                    call.execute()
-                } catch (e: SocketTimeoutException) {
-                    throw ChatException("请求超时，请重试。")
-                } catch (e: IOException) {
-                    throw ChatException("网络请求失败：${e.message ?: "未知错误"}")
+                val text = when (protocol) {
+                    ApiProtocol.RESPONSES_WEB_SEARCH ->
+                        if (VisionMessages.hasImage(messages)) throw HttpFailure(400, "带图片时跳过 Responses")
+                        else sendResponses(settings, messages, onDelta)
+                    ApiProtocol.CHAT_ENABLE_SEARCH -> sendChat(settings, messages, withSearch = true, onDelta)
+                    ApiProtocol.CHAT_PLAIN -> sendChat(settings, messages, withSearch = false, onDelta)
                 }
-
-                var retryWithoutSearch = false
-                val result = response.use { resp ->
-                    if (!resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        if (resp.code == 400 && search != SearchMode.OFF && !emitted &&
-                            body.lowercase().contains("search")
-                        ) {
-                            retryWithoutSearch = true
-                            return@use null
-                        }
-                        if (resp.code in setOf(400, 404, 415, 422) &&
-                            VisionMessages.hasImage(messages) &&
-                            VisionMessages.indicatesImageRejection(body)
-                        ) {
-                            throw ChatException(VisionMessages.imageUnsupportedMessage(settings.model, body))
-                        }
-                        throw ChatException("请求失败（HTTP ${resp.code}）：${body.take(300)}")
-                    }
-                    val source = resp.body?.source()
-                        ?: throw ChatException("模型返回为空，请重试。")
-                    val contentType = resp.header("Content-Type").orEmpty()
-                    readStream(source, contentType) { piece ->
-                        emitted = true
-                        onDelta(piece)
-                    }
+                ApiProtocols.remember(settings, protocol)
+                return@withContext text
+            } catch (e: NetworkFailure) {
+                // 超时/断连：换下一种协议，且不写缓存
+                val next = ApiProtocols.next(protocol)
+                    ?: throw ChatException("网络请求失败：${e.message}。请检查网络后重试。")
+                protocol = next
+            } catch (e: HttpFailure) {
+                if (e.code in setOf(400, 404, 415, 422) &&
+                    VisionMessages.hasImage(messages) &&
+                    VisionMessages.indicatesImageRejection(e.body)
+                ) {
+                    throw ChatException(VisionMessages.imageUnsupportedMessage(settings.model, e.body))
                 }
-                if (result != null) return@withContext result
-                if (!retryWithoutSearch) throw ChatException("请求失败，请重试。")
-                search = when (search) {
-                    SearchMode.FORCED -> SearchMode.ENABLED
-                    SearchMode.ENABLED -> SearchMode.OFF
-                    SearchMode.OFF -> SearchMode.OFF
+                if (e.code == 401 || e.code == 403) {
+                    throw ChatException("请求失败（HTTP ${e.code}）：${e.body.take(300)}")
                 }
-            } finally {
-                watcher.cancel()
+                val lower = e.body.lowercase()
+                val canFallback = when (protocol) {
+                    ApiProtocol.RESPONSES_WEB_SEARCH -> true
+                    ApiProtocol.CHAT_ENABLE_SEARCH ->
+                        e.code == 400 && SEARCH_HINTS.any { lower.contains(it) }
+                    ApiProtocol.CHAT_PLAIN -> false
+                }
+                if (!canFallback) {
+                    throw ChatException("请求失败（HTTP ${e.code}）：${e.body.take(300)}")
+                }
+                rejection = "HTTP ${e.code}：${e.body.take(160)}"
+                protocol = ApiProtocols.next(protocol)
+                    ?: throw ChatException("请求失败（$rejection）")
+                ApiProtocols.remember(settings, protocol)
             }
         }
+        @Suppress("UNREACHABLE_CODE")
         throw ChatException("请求失败，请重试。")
+    }
+
+    private class HttpFailure(val code: Int, val body: String) : Exception("HTTP $code: $body")
+
+    private class NetworkFailure(detail: String) : Exception(detail)
+
+    /**
+     * Responses 协议（流式）：解析 `response.output_text.delta` 增量，边到边回调；
+     * 服务端忽略 stream 返回整包 JSON 时也能解析。
+     */
+    private fun sendResponses(
+        settings: LlmSettings,
+        messages: JSONArray,
+        onDelta: (String) -> Unit,
+    ): String {
+        val payload = ApiProtocols.responsesPayload(settings, messages, stream = true)
+        val request = Request.Builder()
+            .url(ApiProtocols.responsesUrl(settings))
+            .addHeader("Authorization", "Bearer ${settings.apiKey}")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "text/event-stream")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        try {
+            responsesClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) throw HttpFailure(resp.code, resp.body?.string().orEmpty())
+                val body = resp.body ?: throw HttpFailure(resp.code, "空响应")
+                val contentType = resp.header("Content-Type").orEmpty()
+                if (contentType.contains("application/json", ignoreCase = true)) {
+                    val text = ApiProtocols.responsesText(body.string())
+                        ?: throw HttpFailure(resp.code, "Responses 响应里没有正文")
+                    onDelta(text)
+                    return text
+                }
+                val source = body.source()
+                val text = StringBuilder()
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val event = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    val type = event.optString("type")
+                    val delta = event.optString("delta")
+                    if (type.contains("output_text") && delta.isNotEmpty()) {
+                        text.append(delta)
+                        onDelta(delta)
+                    } else if (type == "response.completed" && text.isEmpty()) {
+                        event.optJSONObject("response")?.optString("output_text")
+                            ?.takeIf { it.isNotBlank() }?.let { text.append(it) }
+                    }
+                }
+                val result = text.toString()
+                if (result.isBlank()) throw HttpFailure(resp.code, "Responses 流里没有正文")
+                return result
+            }
+        } catch (e: SocketTimeoutException) {
+            throw NetworkFailure("Responses 读取超时（${responsesReadSeconds}s 没有新数据）")
+        } catch (e: IOException) {
+            throw NetworkFailure("Responses 网络错误：${e.message ?: "连接被中断"}")
+        }
+    }
+
+    /** Chat Completions（流式）；[withSearch] 为真时附加 enable_search + search_strategy。 */
+    private suspend fun sendChat(
+        settings: LlmSettings,
+        messages: JSONArray,
+        withSearch: Boolean,
+        onDelta: (String) -> Unit,
+    ): String {
+        val payload = JSONObject().apply {
+            put("model", settings.model)
+            put("messages", messages)
+            put("stream", true)
+            if (withSearch) ApiProtocols.chatSearchPayload(this)
+        }
+        val request = Request.Builder()
+            .url(settings.endpoint)
+            .addHeader("Authorization", "Bearer ${settings.apiKey}")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        // 页面取消 / 卸载时立刻掐断连接，而不是等流读完
+        val call = client.newCall(request)
+        val watcher = CoroutineScope(currentCoroutineContext())
+            .launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    call.cancel()
+                }
+            }
+        try {
+            val response = try {
+                call.execute()
+            } catch (e: SocketTimeoutException) {
+                throw ChatException("请求超时，请重试。")
+            } catch (e: IOException) {
+                throw ChatException("网络请求失败：${e.message ?: "未知错误"}")
+            }
+            return response.use { resp ->
+                if (!resp.isSuccessful) {
+                    throw HttpFailure(resp.code, resp.body?.string().orEmpty())
+                }
+                val source = resp.body?.source()
+                    ?: throw ChatException("模型返回为空，请重试。")
+                val contentType = resp.header("Content-Type").orEmpty()
+                readStream(source, contentType, onDelta)
+            }
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private fun execute(request: Request): Pair<Int, String> = try {
+        client.newCall(request).execute().use { resp ->
+            resp.code to resp.body?.string().orEmpty()
+        }
+    } catch (e: SocketTimeoutException) {
+        throw ChatException("请求超时，请重试。")
+    } catch (e: IOException) {
+        throw ChatException("网络请求失败：${e.message ?: "未知错误"}")
     }
 
     /**
@@ -256,6 +359,13 @@ class ChatClient {
     }
 
     companion object {
+        /** 服务端拒绝联网搜索参数时的报错关键字。 */
+        private val SEARCH_HINTS =
+            listOf("enable_search", "search_options", "search_strategy", "web_search", "search")
+
+        private const val RESPONSES_CONNECT_SECONDS = 15L
+        private const val RESPONSES_READ_SECONDS = 60L
+
         private const val CONNECT_TIMEOUT_SECONDS = 20L
         private const val READ_TIMEOUT_SECONDS = 120L
         private const val WRITE_TIMEOUT_SECONDS = 20L

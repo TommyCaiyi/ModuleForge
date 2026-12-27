@@ -49,7 +49,12 @@ data class GenerationProgress(
     val reasoningTail: String = "",
     /** 旧源码体积相关的可见提示（完整发送的风险说明，或截断时的影响说明）。 */
     val previousNotice: String? = null,
-)
+) {
+    /**
+     * 状态面板的阶段文案：还没收到正文增量时是「思考中」，收到第一个正文增量后变「生成中」。
+     */
+    val stageLabel: String get() = if (contentChars > 0) "生成中" else "思考中"
+}
 
 /** 面向用户的生成错误，message 可直接展示。 */
 class GenerationException(message: String) : Exception(message)
@@ -88,12 +93,27 @@ data class MatchProgress(
  *  - 服务端忽略 stream 直接返回整段 JSON 时自动回退为普通解析；
  *  - 正文为空时回退 reasoning_content；
  *  - response_format 被 400 拒绝时去掉该参数重试；
- *  - 请求体默认带 enable_search=true + search_options.forced_search=true（强制联网搜索）；
- *    服务端只拒绝强制参数时保留 enable_search 重试，拒绝 enable_search 时才关闭并提示用户；
+ *  - 请求体默认带联网搜索：DashScope 为 enable_search=true + search_options.forced_search=true；
+ *    智谱为 tools 里的 web_search；Kimi 为内置 $web_search（先跑一轮搜索再生成）；
+ *    服务端拒绝搜索参数时按服务商降级到不带搜索，并提示用户；
  *  - JSON 不合法时带原文让模型修复一次；
  *  - 所有错误都带状态码与响应片段，并附上本次的参数尝试记录。
  */
-open class ModuleGenerator {
+open class ModuleGenerator(
+    private val responsesConnectSeconds: Long = 15L,
+    private val responsesReadSeconds: Long = 60L,
+) {
+
+    /**
+     * Responses 专用客户端：连接 15s、读空闲 60s。
+     * 通用的 [client] 读超时是 300s，非流式 Responses 会把整包 HTML 读完才返回，
+     * 一旦服务端迟迟不返回就会整整等 5 分钟——1.3.6 的"没有任何返回"就是这条路径。
+     */
+    private val responsesClient = OkHttpClient.Builder()
+        .connectTimeout(responsesConnectSeconds, TimeUnit.SECONDS)
+        .readTimeout(responsesReadSeconds, TimeUnit.SECONDS)
+        .writeTimeout(responsesConnectSeconds, TimeUnit.SECONDS)
+        .build()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -205,14 +225,11 @@ open class ModuleGenerator {
                 }
             )
         }
-        var searchMode = SearchMode.FORCED
-        val textResult = try {
-            requestWithSearchFallback(settings, textMessages, searchMode)
+        val completion = try {
+            request(settings, textMessages)
         } catch (e: ApiHttpException) {
             throw GenerationException("文本测试未通过：${e.toGenerationException().message}")
         }
-        searchMode = textResult.mode
-        val completion = textResult.completion
         if (!completion.hasText) {
             val reason = emptyResponseError(completion, emptyList()).message.orEmpty()
             throw GenerationException("文本测试未通过：$reason")
@@ -235,8 +252,8 @@ open class ModuleGenerator {
                 }
             )
         }
-        val visionResult = try {
-            requestWithSearchFallback(settings, visionMessages, searchMode)
+        val vision = try {
+            request(settings, visionMessages)
         } catch (e: ApiHttpException) {
             if (e.code in IMAGE_REJECT_CODES && VisionMessages.indicatesImageRejection(e.body)) {
                 throw GenerationException(
@@ -246,50 +263,18 @@ open class ModuleGenerator {
             }
             throw GenerationException("图片多模态测试未通过：${e.toGenerationException().message}")
         }
-        val vision = visionResult.completion
         if (!vision.hasText) {
             throw GenerationException(
                 "图片多模态测试未通过：模型接受了图片但回复为空，无法确认图片多模态输入能力。" +
                     "响应片段：${vision.snippet}",
             )
         }
-        val searchNotes = listOfNotNull(
-            DashScopeSearch.noticeFor(textResult.mode),
-            DashScopeSearch.noticeFor(visionResult.mode),
-        ).distinct()
         ConnectionReport(
             message = buildString {
                 append(base)
                 append("\n图片多模态测试通过：图片输入可用（已用 128×128 的测试图片验证 image_url）。")
-                if (searchNotes.isNotEmpty()) {
-                    append("\n联网搜索提示：")
-                    append(searchNotes.joinToString(" "))
-                }
             },
         )
-    }
-
-    private data class SearchCompletion(val completion: Completion, val mode: SearchMode)
-
-    /** 非流式请求；搜索参数被服务端拒绝时按 FORCED → ENABLED → OFF 逐级降级。 */
-    private fun requestWithSearchFallback(
-        settings: LlmSettings,
-        messages: JSONArray,
-        initialMode: SearchMode,
-    ): SearchCompletion {
-        var mode = initialMode
-        while (true) {
-            try {
-                return SearchCompletion(
-                    request(settings, messages, jsonMode = false, search = mode),
-                    mode,
-                )
-            } catch (e: ApiHttpException) {
-                val next = if (e.code == 400) DashScopeSearch.nextModeOnRejection(e.body, mode) else null
-                if (next == null) throw e
-                mode = next
-            }
-        }
     }
 
     // ---------------------------------------------------------------- matching
@@ -345,19 +330,17 @@ open class ModuleGenerator {
         parseMatchOutcome(completion.text, modules)
     }
 
-    /** 匹配请求：不带联网搜索（只需判断语义）；response_format 被 400 拒绝时去掉重试。 */
+    /** 匹配请求：只需判断语义，不带任何外部资料与厂商参数。 */
     private suspend fun requestMatch(
         settings: LlmSettings,
         messages: JSONArray,
         onProgress: (GenerationProgress) -> Unit,
     ): Completion = try {
-        streamRequest(settings, messages, jsonMode = true, search = SearchMode.OFF, onProgress = onProgress)
+        streamRequest(settings, messages, onProgress = onProgress)
     } catch (e: ApiHttpException) {
-        if (e.code == 400 && isParamRejection(e.body)) {
-            streamRequest(settings, messages, jsonMode = false, search = SearchMode.OFF, onProgress = onProgress)
-        } else {
-            throw e.toGenerationException()
-        }
+        throw e.toGenerationException()
+    } catch (e: IOException) {
+        throw GenerationException("网络请求失败：${e.message ?: "连接被中断"}。请检查网络后重试。")
     }
 
     /**
@@ -461,8 +444,8 @@ open class ModuleGenerator {
         }
 
     /**
-     * 流式请求的降级：默认带 response_format=json_object，
-     * 若服务端以 400 拒绝该参数，则去掉它重试。其它错误直接抛给用户。
+     * 按协议尝试联网搜索：Responses + web_search → Chat Completions + enable_search → 普通请求。
+     * 成功的协议按 endpoint+model 缓存，后续请求不再重复试探。
      */
     private suspend fun streamWithFallbacks(
         settings: LlmSettings,
@@ -472,22 +455,26 @@ open class ModuleGenerator {
         searchNotices: MutableList<String>,
         hasImages: Boolean = false,
     ): Completion {
+        var protocol = ApiProtocols.initial(settings)
+        var rejection: String? = null
         var lastError: ApiHttpException? = null
-        var search = SearchMode.FORCED
-        var jsonMode = true
-        val tried = mutableSetOf<Pair<SearchMode, Boolean>>()
-        while (tried.add(search to jsonMode)) {
-            val label = buildString {
-                append(if (jsonMode) "response_format=json_object" else "不带 response_format")
-                append("，")
-                append(DashScopeSearch.label(search))
-            }
+        while (true) {
+            val label = protocol.label
             try {
-                val completion = streamRequest(settings, messages, jsonMode, search, onProgress)
+                val completion = when (protocol) {
+                    // 带图片时 Responses 的 input 结构未验证，直接用 Chat Completions
+                    ApiProtocol.RESPONSES_WEB_SEARCH ->
+                        if (hasImages) throw ApiHttpException(400, "带图片时跳过 Responses 协议")
+                        else responsesStream(settings, messages, onProgress)
+                    ApiProtocol.CHAT_ENABLE_SEARCH ->
+                        streamRequest(settings, messages, onProgress, withSearch = true)
+                    ApiProtocol.CHAT_PLAIN ->
+                        streamRequest(settings, messages, onProgress, withSearch = false)
+                }
+                ApiProtocols.remember(settings, protocol)
                 attempts += "$label（成功）"
                 return completion
             } catch (e: ApiHttpException) {
-                // 图片被拒是能力问题，换参数也没用，直接给出可分辨的提示
                 if (hasImages && e.code in IMAGE_REJECT_CODES &&
                     VisionMessages.indicatesImageRejection(e.body)
                 ) {
@@ -495,33 +482,146 @@ open class ModuleGenerator {
                         VisionMessages.imageUnsupportedMessage(settings.model, e.body, SNIPPET_LIMIT)
                     )
                 }
-                if (e.code != 400 || !isParamRejection(e.body)) throw e.toGenerationException()
-                attempts += "$label → HTTP 400：${e.body.take(120)}"
-                lastError = e
-                val nextSearch = if (e.code == 400) {
-                    DashScopeSearch.nextModeOnRejection(e.body, search)
-                } else {
-                    null
+                if (e.code == 401 || e.code == 403) {
+                    attempts += "$label → HTTP ${e.code}：${e.body.take(120)}"
+                    throw e.toGenerationException()
                 }
-                when {
-                    // 先摘最新、兼容性最差的搜索参数，再退 response_format
-                    nextSearch != null -> {
-                        search = nextSearch
-                        DashScopeSearch.noticeFor(nextSearch)?.let { notice ->
+                // 协议或搜索参数不被接受：记录真实原因后换下一种
+                if (isProtocolRejection(protocol, e.code, e.body)) {
+                    rejection = "HTTP ${e.code}：${e.body.take(160)}"
+                    attempts += "$label → $rejection"
+                    lastError = e
+                    val next = ApiProtocols.next(protocol)
+                    if (next == null) {
+                        throw e.toGenerationException()
+                    }
+                    protocol = next
+                    ApiProtocols.remember(settings, protocol)
+                    if (protocol == ApiProtocol.CHAT_PLAIN) {
+                        ApiProtocols.notice(protocol, rejection)?.let { notice ->
                             if (notice !in searchNotices) searchNotices += notice
                         }
                     }
-                    jsonMode -> jsonMode = false
-                    else -> break
+                    continue
+                }
+                attempts += "$label → HTTP ${e.code}：${e.body.take(120)}"
+                throw e.toGenerationException()
+            } catch (e: IOException) {
+                // 超时/断连：只记一次，立刻换下一种协议，且不把失败结果写进缓存
+                attempts += "$label → ${e.message ?: "网络错误"}（未缓存）"
+                val next = ApiProtocols.next(protocol)
+                if (next == null) {
+                    throw GenerationException(
+                        "网络请求失败：${e.message ?: "连接被中断"}。请检查网络后重试。"
+                    )
+                }
+                protocol = next
+                if (protocol == ApiProtocol.CHAT_PLAIN) {
+                    ApiProtocols.notice(protocol, e.message?.take(120))?.let { notice ->
+                        if (notice !in searchNotices) searchNotices += notice
+                    }
                 }
             }
         }
-        throw (lastError ?: ApiHttpException(400, "")).toGenerationException()
     }
 
-    private fun isParamRejection(body: String): Boolean {
+    /** 该状态码/报错是否意味着"这个协议或搜索参数不被接受"。 */
+    private fun isProtocolRejection(protocol: ApiProtocol, code: Int, body: String): Boolean {
         val lower = body.lowercase()
-        return PARAM_REJECT_HINTS.any { lower.contains(it) }
+        return when (protocol) {
+            ApiProtocol.RESPONSES_WEB_SEARCH ->
+                code in setOf(400, 404, 405, 415, 422, 429, 500, 501, 503) || lower.contains("web_search")
+            ApiProtocol.CHAT_ENABLE_SEARCH ->
+                code == 400 && SEARCH_HINTS.any { lower.contains(it) }
+            ApiProtocol.CHAT_PLAIN -> false
+        }
+    }
+
+    /**
+     * Responses API 流式请求：逐条解析 SSE，`response.output_text.delta` 边到边回调，
+     * 也兼容整包 JSON（服务端忽略 stream 时）。
+     */
+    private suspend fun responsesStream(
+        settings: LlmSettings,
+        messages: JSONArray,
+        onProgress: (GenerationProgress) -> Unit,
+    ): Completion {
+        val payload = ApiProtocols.responsesPayload(settings, messages, stream = true)
+        val request = Request.Builder()
+            .url(ApiProtocols.responsesUrl(settings))
+            .addHeader("Authorization", "Bearer ${settings.apiKey}")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "text/event-stream")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        val call = responsesClient.newCall(request)
+        val watcher = CoroutineScope(currentCoroutineContext())
+            .launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    call.cancel()
+                }
+            }
+        try {
+            call.execute().use { response ->
+                val responseBody = response.body
+                if (response.code !in 200..299) {
+                    val errorText = runCatching { responseBody?.string().orEmpty() }.getOrDefault("")
+                    throw ApiHttpException(response.code, errorText)
+                }
+                if (responseBody == null) throw ApiHttpException(response.code, "空响应")
+                val contentType = response.header("Content-Type").orEmpty()
+                if (contentType.contains("application/json", ignoreCase = true)) {
+                    val text = ApiProtocols.responsesText(responseBody.string())
+                        ?: throw ApiHttpException(response.code, "Responses 响应里没有正文")
+                    onProgress(GenerationProgress(contentChars = text.length, contentTail = text.takeLast(PREVIEW_CHARS)))
+                    return Completion(text, "", "stop", settings.model, text.take(SNIPPET_LIMIT))
+                }
+
+                val source = responseBody.source()
+                val text = StringBuilder()
+                val startedAt = System.nanoTime()
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val event = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    val type = event.optString("type")
+                    val delta = event.optString("delta")
+                    when {
+                        type.contains("output_text") && delta.isNotEmpty() -> {
+                            text.append(delta)
+                            onProgress(
+                                GenerationProgress(
+                                    contentChars = text.length,
+                                    elapsedMs = (System.nanoTime() - startedAt) / 1_000_000,
+                                    contentTail = text.takeLast(PREVIEW_CHARS).toString(),
+                                )
+                            )
+                        }
+
+                        type == "response.completed" && text.isEmpty() -> {
+                            event.optJSONObject("response")?.optString("output_text")
+                                ?.takeIf { it.isNotBlank() }?.let { text.append(it) }
+                        }
+                    }
+                }
+                val result = text.toString()
+                if (result.isBlank()) throw ApiHttpException(200, "Responses 流里没有正文")
+                return Completion(result, "", "stop", settings.model, result.take(SNIPPET_LIMIT))
+            }
+        } catch (e: SocketTimeoutException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("Responses 读取超时（${responsesReadSeconds}s 没有新数据）", e)
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("Responses 网络错误：${e.message ?: "连接被中断"}", e)
+        } finally {
+            watcher.cancel()
+        }
     }
 
     // ---------------------------------------------------------------- request
@@ -548,31 +648,25 @@ open class ModuleGenerator {
         )
     }
 
-    /** 请求体不含 max_tokens：输出上限交给服务端与模型自身默认值。 */
+    /**
+     * 请求体只有 model / messages / stream：不携带任何厂商搜索或 JSON 模式参数
+     * （enable_search、tools、tool_choice、thinking、response_format 全部去掉）。
+     */
     private fun buildPayload(
         settings: LlmSettings,
         messages: JSONArray,
-        jsonMode: Boolean,
         stream: Boolean,
-        search: SearchMode,
+        withSearch: Boolean = false,
     ): JSONObject = JSONObject().apply {
         put("model", settings.model)
         put("messages", messages)
-        put("temperature", 0.6)
-        // DashScope 的联网搜索是顶层开关；forced_search 位于 search_options 内。
-        DashScopeSearch.apply(this, search)
-        if (jsonMode) put("response_format", JSONObject().put("type", "json_object"))
         if (stream) put("stream", true)
+        if (withSearch) ApiProtocols.chatSearchPayload(this)
     }
 
     /** 非流式请求（仅用于连通性测试）。 */
-    private fun request(
-        settings: LlmSettings,
-        messages: JSONArray,
-        jsonMode: Boolean,
-        search: SearchMode = SearchMode.FORCED,
-    ): Completion {
-        val payload = buildPayload(settings, messages, jsonMode, stream = false, search = search)
+    private fun request(settings: LlmSettings, messages: JSONArray): Completion {
+        val payload = buildPayload(settings, messages, stream = false)
         val request = Request.Builder()
             .url(settings.endpoint)
             .addHeader("Authorization", "Bearer ${settings.apiKey}")
@@ -598,11 +692,10 @@ open class ModuleGenerator {
     private suspend fun streamRequest(
         settings: LlmSettings,
         messages: JSONArray,
-        jsonMode: Boolean,
-        search: SearchMode,
         onProgress: (GenerationProgress) -> Unit,
+        withSearch: Boolean = false,
     ): Completion {
-        val payload = buildPayload(settings, messages, jsonMode, stream = true, search = search)
+        val payload = buildPayload(settings, messages, stream = true, withSearch = withSearch)
         val request = Request.Builder()
             .url(settings.endpoint)
             .addHeader("Authorization", "Bearer ${settings.apiKey}")
@@ -637,10 +730,10 @@ open class ModuleGenerator {
             }
         } catch (e: SocketTimeoutException) {
             currentCoroutineContext().ensureActive()
-            throw timeoutException(e)
+            throw IOException("读取超时（${READ_TIMEOUT_SECONDS}s 没有新数据）：${e.message ?: "timeout"}", e)
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
-            throw GenerationException("网络请求失败：${e.message ?: "连接被中断"}。请检查网络后重试。")
+            throw IOException("网络错误：${e.message ?: "连接被中断"}", e)
         } finally {
             watcher.cancel()
         }
@@ -675,14 +768,24 @@ open class ModuleGenerator {
         val startNanos = System.nanoTime()
         var lastEmitNanos = startNanos
         var lastChars = 0
+        var lastStage = ""
 
         fun emit(force: Boolean) {
             val now = System.nanoTime()
             val chars = content.length + reasoning.length
-            if (!force && chars == lastChars) return
-            if (!force && chars - lastChars < 400 && now - lastEmitNanos < EMIT_INTERVAL_NANOS) return
+            // 阶段切换（思考中 → 生成中）与首个增量立即上报，保证文案不滞后
+            val stage = if (content.isEmpty()) "思考中" else "生成中"
+            val stageChanged = stage != lastStage
+            val firstDelta = lastChars == 0 && chars > 0
+            if (!force && !stageChanged && !firstDelta && chars == lastChars) return
+            if (!force && !stageChanged && !firstDelta &&
+                chars - lastChars < 400 && now - lastEmitNanos < EMIT_INTERVAL_NANOS
+            ) {
+                return
+            }
             lastEmitNanos = now
             lastChars = chars
+            lastStage = stage
             onProgress(
                 GenerationProgress(
                     contentChars = content.length,
@@ -1268,13 +1371,8 @@ open class ModuleGenerator {
 
         /** 这些状态码配合「图片」关键词才判定为模型不支持多模态。 */
         val IMAGE_REJECT_CODES = setOf(400, 404, 415, 422)
-        val PARAM_REJECT_HINTS = listOf(
-            "response_format",
-            "unknown",
-            "unsupported",
-            "invalid parameter",
-            "invalid_parameter",
-            "not support",
-        )
+
+        /** 服务端拒绝联网搜索参数时的报错关键字。 */
+        val SEARCH_HINTS = listOf("enable_search", "search_options", "search_strategy", "web_search", "search")
     }
 }

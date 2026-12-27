@@ -229,7 +229,14 @@ open class WishAdvisor {
             val raw = withTimeout(RECOMMEND_TIMEOUT_MS) {
                 request(settings, buildMessages(context, history))
             }
-            val suggestions = parseSuggestions(raw)
+            var suggestions = parseSuggestions(raw)
+            if (suggestions.isEmpty()) {
+                // 解析不出结果时再要一次，明确要求只输出 JSON（不依赖 response_format）
+                val retry = withTimeout(RECOMMEND_TIMEOUT_MS) {
+                    request(settings, withJsonNudge(buildMessages(context, history)))
+                }
+                suggestions = parseSuggestions(retry)
+            }
             if (suggestions.isEmpty()) {
                 RecommendationResult(
                     suggestions = fallback,
@@ -325,7 +332,8 @@ open class WishAdvisor {
 
     /** 解析模型输出：优先 JSON（可带 Markdown 围栏），否则退化为逐行短句。 */
     internal fun parseSuggestions(raw: String): List<String> {
-        val text = raw.trim()
+        // 容错：去代码围栏、去前后说明，再按首尾大括号截取
+        val text = stripFence(raw).trim()
         if (text.isEmpty()) return emptyList()
 
         val json = extractJson(text)
@@ -358,8 +366,28 @@ open class WishAdvisor {
             .toList()
     }
 
-    private fun cleanSuggestion(raw: String): String? {
+    /** 去掉 ```json 围栏与前后说明，只保留最外层 JSON 片段（首大括号到末大括号）。 */
+    private fun stripFence(raw: String): String {
         var text = raw.trim()
+        if (text.startsWith("```")) {
+            text = text.removePrefix("```")
+            if (text.startsWith("json", ignoreCase = true)) text = text.drop(4)
+            text = text.removeSuffix("```").trim()
+        }
+        val objStart = text.indexOf('{')
+        val arrStart = text.indexOf('[')
+        val start = when {
+            objStart < 0 -> arrStart
+            arrStart < 0 -> objStart
+            else -> minOf(objStart, arrStart)
+        }
+        if (start < 0) return text
+        val close = if (text[start] == '[') ']' else '}'
+        val end = text.lastIndexOf(close)
+        return if (end > start) text.substring(start, end + 1) else text.substring(start)
+    }
+
+    private fun cleanSuggestion(raw: String): String? {        var text = raw.trim()
         if (text.isEmpty()) return null
         text = text.removePrefix("-").removePrefix("•").trim()
         text = text.replace(Regex("^\\d+[.、)]\\s*"), "")
@@ -403,7 +431,8 @@ open class WishAdvisor {
         val reason = e.message?.replace('\n', ' ')?.trim().orEmpty()
         return when {
             reason.isEmpty() -> e.javaClass.simpleName
-            else -> reason.take(80)
+            // 保留服务端状态码与错误体，便于定位，不再只给一句笼统提示
+            else -> reason.take(200)
         }
     }
 
@@ -413,27 +442,11 @@ open class WishAdvisor {
         Exception("HTTP $code: $body")
 
     private fun request(settings: LlmSettings, messages: JSONArray): String {
-        var jsonMode = true
-        while (true) {
-            try {
-                return requestOnce(settings, messages, jsonMode)
-            } catch (e: ApiHttpException) {
-                if (jsonMode && e.code == 400 && isParamRejection(e.body)) {
-                    jsonMode = false
-                    continue
-                }
-                throw e
-            }
-        }
-    }
-
-    private fun requestOnce(settings: LlmSettings, messages: JSONArray, jsonMode: Boolean): String {
         val payload = JSONObject().apply {
             put("model", settings.model)
             put("messages", messages)
-            put("temperature", 0.7)
             put("stream", false)
-            if (jsonMode) put("response_format", JSONObject().put("type", "json_object"))
+            // 请求体不带 response_format / temperature：JSON 输出靠提示词约束 + 容错解析
         }
         val request = Request.Builder()
             .url(settings.endpoint)
@@ -461,9 +474,15 @@ open class WishAdvisor {
         return content.ifBlank { reasoning }
     }
 
-    private fun isParamRejection(body: String): Boolean {
-        val lower = body.lowercase()
-        return PARAM_REJECT_HINTS.any { lower.contains(it) }
+    /** 解析失败时补一句「只输出 JSON」再要一次。 */
+    private fun withJsonNudge(messages: JSONArray): JSONArray = JSONArray().apply {
+        for (i in 0 until messages.length()) put(messages.get(i))
+        put(
+            JSONObject().apply {
+                put("role", "user")
+                put("content", "上次输出无法解析。请只输出一个 JSON 对象，形如 {\"suggestions\":[\"想…\",\"想…\"]}，不要任何解释或代码块标记。")
+            }
+        )
     }
 
     /** 从可能带 Markdown 围栏或前后说明的文本里提取第一个 JSON 对象/数组。 */
@@ -514,13 +533,6 @@ open class WishAdvisor {
         const val RECOMMEND_TIMEOUT_MS = 25_000L
 
         val ENTRY_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
-        val PARAM_REJECT_HINTS = listOf(
-            "response_format",
-            "unknown",
-            "unsupported",
-            "invalid parameter",
-            "invalid_parameter",
-            "not support",
-        )
+
     }
 }

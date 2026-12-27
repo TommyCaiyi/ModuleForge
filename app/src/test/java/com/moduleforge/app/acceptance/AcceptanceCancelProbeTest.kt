@@ -42,7 +42,7 @@ class AcceptanceCancelProbeTest {
         host = AiHost(RuntimeEnvironment.getApplication()) {
             LlmSettings(
                 baseUrl = server.url("/compatible-mode/v1").toString(),
-                model = "qwen3-235b-a22b",
+                model = "deepseek-v4.1-flash",
                 apiKey = "sk-test",
             )
         }

@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+
 class ChatClientTest {
 
     private lateinit var server: MockWebServer
@@ -30,9 +31,9 @@ class ChatClientTest {
 
     private fun settings() = LlmSettings(
         baseUrl = server.url("/compatible-mode/v1").toString(),
-        model = "qwen-plus",
+        model = "deepseek-v4.1-flash",
         apiKey = "sk-test",
-    )
+    ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
 
     private fun messages(): JSONArray = JSONArray().put(
         JSONObject().put("role", "user").put("content", "你好")
@@ -53,71 +54,6 @@ class ChatClientTest {
         return JSONObject().put(
             "choices", JSONArray().put(JSONObject().put("index", 0).put("delta", delta))
         ).toString()
-    }
-
-    @Test
-    fun `streams with web search enabled and ignores search metadata`() = runBlocking {
-        server.enqueue(
-            MockResponse().setHeader("Content-Type", "text/event-stream")
-                .setBody(sse(chunk("你"), chunk("好", searchInfo = true)))
-        )
-        val deltas = StringBuilder()
-
-        val text = ChatClient().complete(settings(), messages()) { deltas.append(it) }
-
-        assertEquals("你好", text)
-        assertEquals("你好", deltas.toString())
-        val body = JSONObject(server.takeRequest().body.readUtf8())
-        assertTrue(body.getBoolean("enable_search"))
-        assertTrue(body.getJSONObject("search_options").getBoolean("forced_search"))
-        assertTrue(body.getBoolean("stream"))
-    }
-
-    @Test
-    fun `downgrades forced search before dropping enable_search`() = runBlocking {
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"unknown parameter: search_options"}}""")
-        )
-        server.enqueue(
-            MockResponse().setHeader("Content-Type", "text/event-stream")
-                .setBody(sse(chunk("正常")))
-        )
-
-        val text = ChatClient().complete(settings(), messages())
-
-        assertEquals("正常", text)
-        val first = JSONObject(server.takeRequest().body.readUtf8())
-        val second = JSONObject(server.takeRequest().body.readUtf8())
-        assertTrue(first.getBoolean("enable_search"))
-        assertTrue(first.has("search_options"))
-        assertTrue(second.getBoolean("enable_search"))
-        assertFalse(second.has("search_options"))
-    }
-
-    @Test
-    fun `drops enable_search after both search levels are rejected`() = runBlocking {
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"unknown parameter: search_options"}}""")
-        )
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"unknown parameter: enable_search"}}""")
-        )
-        server.enqueue(
-            MockResponse().setHeader("Content-Type", "text/event-stream")
-                .setBody(sse(chunk("正常")))
-        )
-
-        val text = ChatClient().complete(settings(), messages())
-
-        assertEquals("正常", text)
-        server.takeRequest()
-        server.takeRequest()
-        val third = JSONObject(server.takeRequest().body.readUtf8())
-        assertFalse(third.has("enable_search"))
-        assertFalse(third.has("search_options"))
     }
 
     @Test

@@ -45,12 +45,12 @@ class WishAdvisorNetworkTest {
 
     private fun settings() = LlmSettings(
         baseUrl = server.url("/compatible-mode/v1").toString(),
-        model = "qwen-plus",
+        model = "deepseek-v4.1-flash",
         apiKey = "sk-test-key",
     )
 
     private fun completion(content: String) = JSONObject().apply {
-        put("model", "qwen-plus")
+        put("model", "deepseek-v4.1-flash")
         put(
             "choices",
             JSONArray().put(
@@ -91,9 +91,9 @@ class WishAdvisorNetworkTest {
         assertEquals("Bearer sk-test-key", request.getHeader("Authorization"))
 
         val body = JSONObject(request.body.readUtf8())
-        assertEquals("qwen-plus", body.getString("model"))
+        assertEquals("deepseek-v4.1-flash", body.getString("model"))
         assertFalse(body.getBoolean("stream"))
-        assertEquals("json_object", body.getJSONObject("response_format").getString("type"))
+        assertFalse(body.has("response_format"))
 
         val messages = body.getJSONArray("messages")
         val prompt = (0 until messages.length())
@@ -130,20 +130,4 @@ class WishAdvisorNetworkTest {
         assertEquals(0, server.requestCount)
     }
 
-    @Test
-    fun `retries without response_format when the server rejects it`() = runBlocking {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(400)
-                .setBody("""{"error":{"message":"Unsupported parameter: response_format"}}""")
-        )
-        enqueue("""{"suggestions":["想安排周四下午要做的几件事"]}""")
-
-        val result = WishAdvisor().recommend(settings(), history, context)
-
-        assertTrue(result.fromAi)
-        assertEquals(2, server.requestCount)
-        server.takeRequest()
-        assertFalse(JSONObject(server.takeRequest().body.readUtf8()).has("response_format"))
-    }
 }

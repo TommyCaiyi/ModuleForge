@@ -49,8 +49,8 @@ class ImageInputTest {
 
     @Test
     fun `image rejection message names model and suggests vision models`() {
-        val message = VisionMessages.imageUnsupportedMessage("qwen-plus", "not support image")
-        assertTrue(message.contains("qwen-plus"))
+        val message = VisionMessages.imageUnsupportedMessage("deepseek-v4.1-flash", "not support image")
+        assertTrue(message.contains("deepseek-v4.1-flash"))
         assertTrue(message.contains("不支持图片输入"))
         assertTrue(message.contains("qwen-vl-plus"))
         assertTrue(message.contains("not support image"))

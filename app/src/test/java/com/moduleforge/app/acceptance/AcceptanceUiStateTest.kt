@@ -80,7 +80,7 @@ class AcceptanceUiStateTest {
                 com.moduleforge.app.ui.SettingsScreen(
                     settings = LlmSettings(
                         baseUrl = "https://example.com/v1",
-                        model = "qwen-plus",
+                        model = "deepseek-v4.1-flash",
                         apiKey = "sk-original",
                     ),
                     onSave = {},

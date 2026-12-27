@@ -1,9 +1,9 @@
 # Third-Party Notices
 
 **项目**：愿望魔方 / ModuleForge
-**版本**：1.3.3（versionCode 72）
-**生成日期**：2026-12-23
-**适用产物**：源码仓库、`ModuleForge-v1.3.3.apk`（SHA-256 `fbb9ebc6d8647ffe1c4c50198d4f4e6657c10ef7479a54c85b89cc38d8097074`）
+**版本**：1.3.9（versionCode 78）
+**生成日期**：2026-12-27
+**适用产物**：源码仓库、`ModuleForge-1.3.9-release.apk`（SHA-256 `c861338ee9f999637782232c6c847631737af7cccc4f34d5a19db839feacbc19`）
 
 本文件列出应用随包分发（runtime）与测试构建使用的第三方组件、许可证及归属声明。发布 APK 时请将本文件放在仓库根目录，并作为发行版附件一并提供。
 
@@ -16,7 +16,8 @@
 | 构建工具 | Gradle 8.7、JDK 17、Android Gradle Plugin 8.5.2（离线缓存） |
 | 说明 | 项目在缺少 release 签名配置时会拒绝任何含 release 的任务；本次仅为解析依赖，使用占位环境变量 `MF_SIGNING_*` 绕过守卫，未构建、未签名、未写入任何文件 |
 | 许可证来源 | 本机 Gradle 缓存 `~/.gradle/caches/modules-2/files-2.1/**/*.pom` 的 `<licenses>`；缺失 POM 的组件从 Maven Central 拉取 POM/父 POM，并核对归档内 LICENSE 文件（见第 9 节） |
-| 核实日期 | 2026-12-23 |
+| 核实日期 | 2026-12-27 |
+| 本次依赖复核 | 与上一版（1.3.3）相比，`app/build.gradle.kts` 的依赖声明未改动，未新增、未移除、未升级任何组件；82 个 runtime 坐标在 `releaseRuntimeClasspath` 离线解析中全部命中，无新增许可证 |
 | 运行时坐标数 | 82（`releaseRuntimeClasspath`，去重后） |
 | 测试坐标数 | 140（`debugUnitTestRuntimeClasspath`，去重后；含与 runtime 重叠的 81 个） |
 | 归档扫描 | 对 82 个 runtime 坐标的 jar/aar 逐项扫描 `META-INF/NOTICE`、`META-INF/LICENSE`、`META-INF/COPYING` 及归档内任意同名文件 |

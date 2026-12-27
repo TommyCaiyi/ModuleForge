@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+
 /**
  * 复现并守住「返回文本开头出现大量 null」的缺陷。
  *
@@ -42,9 +43,9 @@ class ChatClientNullDeltaTest {
 
     private fun settings() = LlmSettings(
         baseUrl = server.url("/compatible-mode/v1").toString(),
-        model = "qwen3-235b-a22b",
+        model = "deepseek-v4.1-flash",
         apiKey = "sk-test",
-    )
+    ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
 
     private fun messages(): JSONArray = JSONArray().put(
         JSONObject().put("role", "user").put("content", "你好")

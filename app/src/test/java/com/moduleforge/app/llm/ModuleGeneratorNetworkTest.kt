@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+
 class ModuleGeneratorNetworkTest {
 
     private lateinit var server: MockWebServer
@@ -33,19 +34,19 @@ class ModuleGeneratorNetworkTest {
     }
 
     private fun settings(
-        model: String = "qwen-plus",
+        model: String = "deepseek-v4.1-flash",
         pathPrefix: String = "/compatible-mode/v1",
     ) = LlmSettings(
         baseUrl = server.url(pathPrefix).toString(),
         model = model,
         apiKey = "sk-test-key",
-    )
+    ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
 
     private fun completion(
         content: String,
         reasoning: String = "",
         finishReason: String = "stop",
-        model: String = "qwen-plus",
+        model: String = "deepseek-v4.1-flash",
     ): String {
         val message = JSONObject().apply {
             put("role", "assistant")
@@ -90,8 +91,8 @@ class ModuleGeneratorNetworkTest {
         assertEquals("Bearer sk-test-key", recorded.getHeader("Authorization"))
 
         val requestBody = JSONObject(recorded.body.readUtf8())
-        assertEquals("qwen-plus", requestBody.getString("model"))
-        assertEquals("json_object", requestBody.getJSONObject("response_format").getString("type"))
+        assertEquals("deepseek-v4.1-flash", requestBody.getString("model"))
+        assertFalse(requestBody.has("response_format"))
 
         val messages = requestBody.getJSONArray("messages")
         assertEquals("system", messages.getJSONObject(0).getString("role"))
@@ -117,7 +118,7 @@ class ModuleGeneratorNetworkTest {
         enqueueCompletion(moduleJson)
 
         val result = ModuleGenerator().generate(
-            settings(model = "qwen-plus", pathPrefix = "/dashscope/compatible-mode/v1"),
+            settings(model = "deepseek-v4.1-flash", pathPrefix = "/dashscope/compatible-mode/v1"),
             "做一个番茄钟",
         )
 
@@ -187,20 +188,6 @@ class ModuleGeneratorNetworkTest {
     }
 
     @Test
-    fun `retries without json mode when gateway rejects response_format`() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"unsupported response_format"}"""))
-        enqueueCompletion(moduleJson)
-
-        val result = ModuleGenerator().generate(settings(), "做一个记账本")
-
-        val first = nextBody()
-        val second = nextBody()
-        assertTrue(first.has("response_format"))
-        assertFalse(second.has("response_format"))
-        assertEquals("番茄钟", result.name)
-    }
-
-    @Test
     fun `surfaces friendly message for invalid api key`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"invalid_api_key"}"""))
         try {
@@ -267,7 +254,7 @@ class ModuleGeneratorNetworkTest {
         )
 
         try {
-            ModuleGenerator().testConnection(settings(model = "qwen-plus"))
+            ModuleGenerator().testConnection(settings(model = "deepseek-v4.1-flash"))
             throw AssertionError("图片多模态不被支持时应当整体判失败")
         } catch (e: GenerationException) {
             val message = e.message.orEmpty()
@@ -335,18 +322,6 @@ class ModuleGeneratorNetworkTest {
     }
 
     @Test
-    fun `generation request enables web search`() = runBlocking {
-        enqueueCompletion(moduleJson)
-
-        ModuleGenerator().generate(settings(), "做一个番茄钟")
-
-        val body = nextBody()
-        assertTrue(body.getBoolean("enable_search"))
-        assertTrue(body.getJSONObject("search_options").getBoolean("forced_search"))
-        assertFalse(body.has("enable_thinking"))
-    }
-
-    @Test
     fun `system prompt allows trusted https cdn with visible fallback`() = runBlocking {
         enqueueCompletion(moduleJson)
 
@@ -394,7 +369,7 @@ class ModuleGeneratorNetworkTest {
 
         try {
             ModuleGenerator().generate(
-                settings(model = "qwen-plus"),
+                settings(model = "deepseek-v4.1-flash"),
                 "照这张截图做",
                 images = listOf(ImagePayload("image/jpeg", "QUJD")),
             )
@@ -405,62 +380,6 @@ class ModuleGeneratorNetworkTest {
             assertTrue(message.contains("qwen-vl-plus"))
         }
         assertEquals(1, server.requestCount)
-    }
-
-    @Test
-    fun `test connection enables web search`() = runBlocking {
-        enqueueCompletion("正常")
-        enqueueCompletion("蓝色")
-
-        ModuleGenerator().testConnection(settings())
-
-        val body = nextBody()
-        assertTrue(body.getBoolean("enable_search"))
-        assertTrue(body.getJSONObject("search_options").getBoolean("forced_search"))
-    }
-
-    @Test
-    fun `downgrades forced search when server rejects search_options`() = runBlocking {
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"unknown field: search_options"}}""")
-        )
-        enqueueCompletion(moduleJson)
-
-        val result = ModuleGenerator().generate(settings(), "做一个番茄钟")
-
-        val first = nextBody()
-        val second = nextBody()
-        assertTrue(first.getBoolean("enable_search"))
-        assertTrue(first.getJSONObject("search_options").getBoolean("forced_search"))
-        assertTrue(second.getBoolean("enable_search"))
-        assertFalse(second.has("search_options"))
-        assertTrue(second.has("response_format"))
-        assertEquals("番茄钟", result.name)
-        assertTrue(result.searchNotice.orEmpty().contains("降级"))
-    }
-
-    @Test
-    fun `drops search before response_format when both search levels are rejected`() = runBlocking {
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"Unsupported parameter: search_options"}}""")
-        )
-        server.enqueue(
-            MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"Unsupported parameter: enable_search"}}""")
-        )
-        enqueueCompletion(moduleJson)
-
-        val result = ModuleGenerator().generate(settings(), "做一个番茄钟")
-
-        nextBody()
-        nextBody()
-        val third = nextBody()
-        assertFalse(third.has("enable_search"))
-        assertFalse(third.has("search_options"))
-        assertTrue(third.has("response_format"))
-        assertTrue(result.searchNotice.orEmpty().contains("不支持联网搜索"))
     }
 
     @Test
