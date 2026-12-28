@@ -96,7 +96,6 @@ AppViewModel（StateFlow 单一状态源）
 - 构建产物见本仓库的发行版页面。
 - 当前版本：`1.3.9`（versionCode 78），APK 文件名 `ModuleForge-1.3.9-release.apk`。
 - APK SHA-256：`c861338ee9f999637782232c6c847631737af7cccc4f34d5a19db839feacbc19`。
-- 签名证书 SHA-256：`380fe88fd38ed4f9dea4b7c488ae7722d784a50e47989b170ecba06192d6a4a0`。
 - 系统要求：Android 8.0 及以上（minSdk 26）。
 - 应用不内置模型 API Key，首次使用需要在「设置」里填写自己的 Base URL、模型与 API Key。
 
