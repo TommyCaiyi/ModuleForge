@@ -21,7 +21,7 @@
 | 运行时坐标数 | 82（`releaseRuntimeClasspath`，去重后） |
 | 测试坐标数 | 140（`debugUnitTestRuntimeClasspath`，去重后；含与 runtime 重叠的 81 个） |
 | 归档扫描 | 对 82 个 runtime 坐标的 jar/aar 逐项扫描 `META-INF/NOTICE`、`META-INF/LICENSE`、`META-INF/COPYING` 及归档内任意同名文件 |
-| 仓库公开地址 | https://github.com/TommyCaiyi/ModuleForge |
+| 仓库公开地址 | https://gitee.com/tommycaiyi/moduleforge；https://github.com/TommyCaiyi/ModuleForge |
 
 ## 2. 运行时组件（随 APK 分发，82 个）
 
