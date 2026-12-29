@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsToggleable
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.moduleforge.app.llm.GenerationProgress
+import com.moduleforge.app.llm.MatchCandidate
 import com.moduleforge.app.llm.MatchProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -154,6 +156,34 @@ class HomeMatchUiTest {
     }
 
     @Test
+    fun `partial card shows coverage diff and switches candidate`() {
+        var switched = 0
+        var created = 0
+        setHome(
+            matchState = MatchState.Partial(
+                candidates = listOf(
+                    MatchCandidate("mod-focus", "番茄钟", "能计时", listOf("专注计时"), listOf("统计报表"), 70),
+                    MatchCandidate("mod-ledger", "记账本", "只能记账", listOf("记录收支"), listOf("专注计时"), 30),
+                ),
+                index = 0,
+                wish = "专注计时还要统计",
+            ),
+            onSwitchMatch = { switched++ },
+            onCreateMatch = { created++ },
+        )
+
+        composeRule.onNodeWithTag("match-partial-card").assertExists()
+        composeRule.onNodeWithTag("match-partial-diff")
+            .assertTextContains("已覆盖：专注计时；缺口：统计报表", substring = true)
+        composeRule.onNodeWithTag("match-partial-recommendation")
+            .assertTextContains("建议融合改造", substring = true)
+        composeRule.onNodeWithTag("match-partial-switch").performClick()
+        composeRule.onNodeWithTag("match-partial-create").performClick()
+        assertEquals(1, switched)
+        assertEquals(1, created)
+    }
+
+    @Test
     fun `match hit alone does not copy the wish`() {
         setClipboard("原来的剪贴板")
         setHome(
@@ -255,6 +285,10 @@ class HomeMatchUiTest {
         onCancelMatch: () -> Unit = {},
         onDismissMatch: () -> Unit = {},
         onOpenModule: (String) -> Unit = {},
+        onRedoMatch: () -> Unit = {},
+        onCreateMatch: () -> Unit = {},
+        onSwitchMatch: () -> Unit = {},
+        onMatchOpened: () -> Unit = {},
     ) {
         composeRule.setContent {
             ModuleForgeTheme {
@@ -279,6 +313,10 @@ class HomeMatchUiTest {
                     onCancelMatch = onCancelMatch,
                     onDismissMatch = onDismissMatch,
                     onOpenModule = onOpenModule,
+                    onRedoMatch = onRedoMatch,
+                    onCreateMatch = onCreateMatch,
+                    onSwitchMatch = onSwitchMatch,
+                    onMatchOpened = onMatchOpened,
                 )
             }
         }

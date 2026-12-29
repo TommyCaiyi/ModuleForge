@@ -55,6 +55,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -163,6 +164,10 @@ fun HomeScreen(
     onCancelMatch: () -> Unit = {},
     onDismissMatch: () -> Unit = {},
     onOpenModule: (String) -> Unit = {},
+    onRedoMatch: () -> Unit = {},
+    onCreateMatch: () -> Unit = {},
+    onSwitchMatch: () -> Unit = {},
+    onMatchOpened: () -> Unit = {},
     recommendations: RecommendationUi = RecommendationUi(),
     onRefreshRecommendations: () -> Unit = {},
     onPickRecommendation: (String) -> Unit = {},
@@ -211,6 +216,10 @@ fun HomeScreen(
             onCancelMatch = onCancelMatch,
             onDismissMatch = onDismissMatch,
             onOpenModule = onOpenModule,
+            onRedoMatch = onRedoMatch,
+            onCreateMatch = onCreateMatch,
+            onSwitchMatch = onSwitchMatch,
+            onMatchOpened = onMatchOpened,
             recommendations = recommendations,
             onRefreshRecommendations = onRefreshRecommendations,
             onPickRecommendation = onPickRecommendation,
@@ -297,6 +306,10 @@ private fun GenerateContent(
     onCancelMatch: () -> Unit = {},
     onDismissMatch: () -> Unit = {},
     onOpenModule: (String) -> Unit = {},
+    onRedoMatch: () -> Unit = {},
+    onCreateMatch: () -> Unit = {},
+    onSwitchMatch: () -> Unit = {},
+    onMatchOpened: () -> Unit = {},
     recommendations: RecommendationUi = RecommendationUi(),
     onRefreshRecommendations: () -> Unit = {},
     onPickRecommendation: (String) -> Unit = {},
@@ -483,6 +496,22 @@ private fun GenerateContent(
                                 copyWishToClipboard(context, matchState.wish)
                                 onOpenModule(matchState.moduleId)
                             },
+                            onDismiss = onDismissMatch,
+                        )
+                    }
+
+                    is MatchState.Partial -> {
+                        Spacer(Modifier.height(12.dp))
+                        PartialMatchCard(
+                            state = matchState,
+                            onOpen = {
+                                copyWishToClipboard(context, matchState.wish)
+                                onMatchOpened()
+                                onOpenModule(matchState.current.moduleId)
+                            },
+                            onRedo = onRedoMatch,
+                            onCreate = onCreateMatch,
+                            onSwitch = onSwitchMatch,
                             onDismiss = onDismissMatch,
                         )
                     }
@@ -1058,6 +1087,116 @@ private fun MatchHitCard(
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = onDismiss) { Text("取消") }
             }
+        }
+    }
+}
+
+/**
+ * 部分命中卡片：说明覆盖了哪些、缺哪些，并把三个动作绑定在当前候选上。
+ * 覆盖率 ≥ [PartialMatchPolicy.REDO_THRESHOLD] 时主推荐「融合改造」，否则主推荐「新建」。
+ */
+@Composable
+private fun PartialMatchCard(
+    state: MatchState.Partial,
+    onOpen: () -> Unit,
+    onRedo: () -> Unit,
+    onCreate: () -> Unit,
+    onSwitch: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val candidate = state.current
+    val prefersRedo = PartialMatchPolicy.prefersRedo(candidate)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("match-partial-card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "已有魔方能覆盖一部分",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.candidates.size > 1) {
+                    Text(
+                        text = "${state.index + 1}/${state.candidates.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(text = "「${candidate.moduleName}」", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = PartialMatchPolicy.coverageLine(candidate),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("match-partial-diff"),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = PartialMatchPolicy.recommendation(candidate),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("match-partial-recommendation"),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (prefersRedo) {
+                    Button(
+                        onClick = onRedo,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("match-partial-redo"),
+                    ) { Text("融合改造") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onCreate,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("match-partial-create"),
+                    ) { Text("直接新建") }
+                } else {
+                    Button(
+                        onClick = onCreate,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("match-partial-create"),
+                    ) { Text("直接新建") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onRedo,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("match-partial-redo"),
+                    ) { Text("融合改造") }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpen, modifier = Modifier.testTag("match-partial-open")) {
+                    Text("直接打开")
+                }
+                if (state.candidates.size > 1) {
+                    TextButton(onClick = onSwitch, modifier = Modifier.testTag("match-partial-switch")) {
+                        Text("换一个候选")
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+            Text(
+                text = "直接打开不会处理本次新需求：不生成模块待办，愿望会留在「进行中」历史里。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

@@ -42,6 +42,7 @@ class PreviousSourceNoticeTest {
             previousUsesAi: Boolean?,
             previousEmoji: String?,
             images: List<ImagePayload>,
+            fusionDescription: Boolean,
             onProgress: (GenerationProgress) -> Unit,
         ): GeneratedModule = GeneratedModule(
             name = "大模块",

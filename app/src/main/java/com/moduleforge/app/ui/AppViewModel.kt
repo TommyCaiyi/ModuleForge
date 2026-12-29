@@ -22,6 +22,7 @@ import com.moduleforge.app.llm.GenerationProgress
 import com.moduleforge.app.llm.ImageInputException
 import com.moduleforge.app.llm.ImagePreparer
 import com.moduleforge.app.llm.LocalWishTemplates
+import com.moduleforge.app.llm.MatchCandidate
 import com.moduleforge.app.llm.MatchOutcome
 import com.moduleforge.app.llm.MatchProgress
 import com.moduleforge.app.llm.ModuleCandidate
@@ -66,6 +67,16 @@ sealed interface MatchState {
         val wish: String,
     ) : MatchState
     data class Failed(val message: String) : MatchState
+
+    /** 部分命中：卡片绑定 [candidates] 中的第 [index] 个，三个动作都作用于它。 */
+    data class Partial(
+        val candidates: List<MatchCandidate>,
+        val index: Int = 0,
+        val wish: String,
+        val imageUris: List<Uri> = emptyList(),
+    ) : MatchState {
+        val current: MatchCandidate get() = candidates[index.coerceIn(0, candidates.lastIndex)]
+    }
 }
 
 /** 导入结果：单模块 HTML 文件，或一次导入整份合集。 */
@@ -720,6 +731,43 @@ class AppViewModel(
         ModuleCandidate(id = it.id, name = it.name, description = it.description)
     }
 
+    /** 部分命中：换下一个候选，三个动作仍绑定新的当前候选。 */
+    fun switchMatchCandidate() {
+        val state = _matchState.value as? MatchState.Partial ?: return
+        _matchState.value = state.copy(
+            index = PartialMatchPolicy.nextIndex(state.index, state.candidates.size),
+        )
+    }
+
+    /** 部分命中：融合新需求改造当前候选。描述与 HTML 在这一次请求里一起返回、一起落盘。 */
+    fun redoWithMatchCandidate() {
+        val state = _matchState.value as? MatchState.Partial ?: return
+        val candidate = state.current
+        generate(
+            state.wish,
+            candidate.moduleId,
+            state.imageUris,
+            activeWishEntryId,
+            fusionMode = true,
+        )
+    }
+
+    /** 部分命中：忽略现有模块，直接生成新魔方。 */
+    fun createFromMatchCandidate() {
+        val state = _matchState.value as? MatchState.Partial ?: return
+        generate(state.wish, null, state.imageUris, activeWishEntryId)
+    }
+
+    /**
+     * 部分命中：直接打开当前候选。未满足的需求不落成模块待办（模块表没有该字段，成本高），
+     * 而是让这次许愿保持「进行中」，下次在许愿历史里还能看到原文接着做。
+     */
+    fun markMatchOpened() {
+        if (_matchState.value !is MatchState.Partial) return
+        finishWishEntry(WishOutcome.PENDING)
+        _matchState.value = MatchState.Idle
+    }
+
     /** 取消匹配并回到可编辑状态（不生成）。 */
     fun cancelMatching() {
         matchJob?.cancel()
@@ -763,6 +811,16 @@ class AppViewModel(
                         finishWishEntry(WishOutcome.MATCHED)
                     }
 
+                    is MatchOutcome.Partial -> {
+                        // 部分覆盖：停在卡片等用户三选一，许愿记录保持「进行中」以便下次看到
+                        _matchState.value = MatchState.Partial(
+                            candidates = outcome.candidates,
+                            index = 0,
+                            wish = requirement,
+                            imageUris = imageUris,
+                        )
+                    }
+
                     MatchOutcome.None -> {
                         _matchState.value = MatchState.Idle
                         generate(requirement, null, imageUris, activeWishEntryId)
@@ -796,6 +854,8 @@ class AppViewModel(
         targetId: String?,
         imageUris: List<Uri> = emptyList(),
         wishEntryId: String? = null,
+        /** 仅「部分命中 → 融合改造」为 true：同一次请求要求模型给出概括整体能力的新描述。 */
+        fusionMode: Boolean = false,
     ) {
         if (_genState.value is GenState.Running) return
         if (wishEntryId != null) activeWishEntryId = wishEntryId
@@ -824,6 +884,7 @@ class AppViewModel(
                     previousUsesAi = targetId?.let { id -> _modules.value.firstOrNull { it.id == id }?.usesAI },
                     previousEmoji = targetId?.let { id -> _modules.value.firstOrNull { it.id == id }?.emoji },
                     images = images,
+                    fusionDescription = fusionMode,
                     onProgress = { progress ->
                         _genProgress.value = progress.copy(previousNotice = previousNotice)
                     },
@@ -835,19 +896,28 @@ class AppViewModel(
                 } else {
                     generated.emoji
                 }
-                // 重新生成只更新内容：名称与说明沿用用户当前设置，模型的 title/description 忽略
+                // 普通重新生成只更新内容：名称与说明沿用用户当前设置；
+                // 融合改造例外——用这次同一份输出里的 description（概括旧能力 + 新需求）覆盖
                 val existing = targetId?.let { id -> _modules.value.firstOrNull { it.id == id } }
+                val freshDescription = generated.description.trim()
+                val useFreshDescription = fusionMode && freshDescription.isNotBlank()
+                val descriptionNotice =
+                    if (fusionMode && !useFreshDescription) "模型未返回新的模块描述，已保留原描述" else null
                 val savedId = saveGenerated(
                     targetId = targetId,
                     requirement = requirement,
                     name = existing?.name ?: generated.name,
-                    description = existing?.description ?: generated.description,
+                    description = if (useFreshDescription) {
+                        freshDescription
+                    } else {
+                        existing?.description ?: generated.description
+                    },
                     html = generated.html,
                     usesAI = generated.usesAI,
                     emoji = emoji,
                 )
                 _genProgress.value = GenerationProgress()
-                val notice = listOfNotNull(generated.searchNotice, previousNotice)
+                val notice = listOfNotNull(generated.searchNotice, previousNotice, descriptionNotice)
                     .joinToString(" ")
                     .ifBlank { null }
                 _genState.value = GenState.Success(savedId, notice)

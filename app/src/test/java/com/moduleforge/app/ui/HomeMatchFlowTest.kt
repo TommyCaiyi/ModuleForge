@@ -10,6 +10,7 @@ import com.moduleforge.app.llm.GenerationProgress
 import com.moduleforge.app.llm.GeneratedModule
 import com.moduleforge.app.llm.ImagePayload
 import com.moduleforge.app.llm.MatchOutcome
+import com.moduleforge.app.llm.MatchCandidate
 import com.moduleforge.app.llm.MatchProgress
 import com.moduleforge.app.llm.ModuleCandidate
 import com.moduleforge.app.llm.ModuleGenerator
@@ -65,6 +66,155 @@ class HomeMatchFlowTest {
         assertEquals(0, fake.generateCalls)
         assertTrue(vm.genState.value is GenState.Idle)
         assertEquals(1, vm.modules.value.size)
+    }
+
+    // ------------------------------------------------------------ 部分命中
+
+    private fun partial(vararg specs: Triple<String, Int, List<String>>): MatchOutcome.Partial =
+        MatchOutcome.Partial(
+            specs.map { (id, coverage, missing) ->
+                MatchCandidate(
+                    moduleId = id,
+                    moduleName = if (id == "mod-focus") "番茄钟" else "记账本",
+                    reason = "能覆盖一部分",
+                    covered = listOf("专注计时"),
+                    missing = missing,
+                    coverage = coverage,
+                )
+            }
+        )
+
+    @Test
+    fun `partial match shows the card and does not generate`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        seedModule(id = "mod-ledger", name = "记账本", description = "记录收支")
+        val fake = FakeGenerator().apply {
+            outcome = partial(
+                Triple("mod-focus", 70, listOf("统计报表")),
+                Triple("mod-ledger", 30, listOf("专注计时", "休息提醒")),
+            )
+        }
+        val vm = newViewModel(fake)
+
+        vm.startWish("专注计时，还要能出统计报表")
+
+        awaitCondition { vm.matchState.value is MatchState.Partial }
+        val state = vm.matchState.value as MatchState.Partial
+        assertEquals(0, state.index)
+        assertEquals(2, state.candidates.size)
+        assertEquals("mod-focus", state.current.moduleId)
+        assertEquals(0, fake.generateCalls)
+    }
+
+    @Test
+    fun `switching candidate keeps all three actions on the new candidate`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        seedModule(id = "mod-ledger", name = "记账本", description = "记录收支")
+        val fake = FakeGenerator().apply {
+            outcome = partial(
+                Triple("mod-focus", 70, listOf("统计报表")),
+                Triple("mod-ledger", 30, listOf("专注计时")),
+            )
+        }
+        val vm = newViewModel(fake)
+        vm.startWish("专注计时，还要能出统计报表")
+        awaitCondition { vm.matchState.value is MatchState.Partial }
+
+        vm.switchMatchCandidate()
+        assertEquals("mod-ledger", (vm.matchState.value as MatchState.Partial).current.moduleId)
+
+        vm.redoWithMatchCandidate()
+
+        awaitCondition { fake.generateCalls == 1 }
+        assertTrue(fake.lastPreviousHtml.orEmpty().contains("记账本"))
+    }
+
+    @Test
+    fun `create from the card generates a brand new module`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        val fake = FakeGenerator().apply {
+            outcome = partial(Triple("mod-focus", 30, listOf("统计报表")))
+        }
+        val vm = newViewModel(fake)
+        vm.startWish("专注计时，还要能出统计报表")
+        awaitCondition { vm.matchState.value is MatchState.Partial }
+
+        vm.createFromMatchCandidate()
+
+        awaitCondition { fake.generateCalls == 1 }
+        assertEquals(null, fake.lastPreviousHtml)
+        assertEquals(false, fake.lastFusionFlag)
+    }
+
+    @Test
+    fun `opening the candidate does not generate`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        val fake = FakeGenerator().apply {
+            outcome = partial(Triple("mod-focus", 70, listOf("统计报表")))
+        }
+        val vm = newViewModel(fake)
+        vm.startWish("专注计时，还要能出统计报表")
+        awaitCondition { vm.matchState.value is MatchState.Partial }
+
+        vm.markMatchOpened()
+
+        assertTrue(vm.matchState.value is MatchState.Idle)
+        assertEquals(0, fake.generateCalls)
+    }
+
+    @Test
+    fun `fusion redo takes the description from the same single response`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        val fake = FakeGenerator().apply {
+            outcome = partial(Triple("mod-focus", 70, listOf("统计报表")))
+            generatedDescription = "专注计时与统计报表一体的效率工具"
+        }
+        val vm = newViewModel(fake)
+        vm.startWish("专注计时，还要能出统计报表")
+        awaitCondition { vm.matchState.value is MatchState.Partial }
+
+        vm.redoWithMatchCandidate()
+
+        awaitCondition { vm.genState.value is GenState.Success }
+        // 只发一次生成请求，且带上了融合标记
+        assertEquals(1, fake.generateCalls)
+        assertEquals(true, fake.lastFusionFlag)
+        assertEquals(
+            "专注计时与统计报表一体的效率工具",
+            vm.modules.value.first { it.id == "mod-focus" }.description,
+        )
+    }
+
+    @Test
+    fun `plain redo keeps the existing description`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        val fake = FakeGenerator().apply { generatedDescription = "模型随口给的新描述" }
+        val vm = newViewModel(fake)
+
+        vm.generate("加一个统计报表", "mod-focus")
+
+        awaitCondition { vm.genState.value is GenState.Success }
+        assertEquals(false, fake.lastFusionFlag)
+        assertEquals("25 分钟专注计时", vm.modules.value.first { it.id == "mod-focus" }.description)
+    }
+
+    @Test
+    fun `fusion without description keeps the old one and reports it`() {
+        seedModule(id = "mod-focus", name = "番茄钟", description = "25 分钟专注计时")
+        val fake = FakeGenerator().apply {
+            outcome = partial(Triple("mod-focus", 70, listOf("统计报表")))
+            generatedDescription = ""
+        }
+        val vm = newViewModel(fake)
+        vm.startWish("专注计时，还要能出统计报表")
+        awaitCondition { vm.matchState.value is MatchState.Partial }
+
+        vm.redoWithMatchCandidate()
+
+        awaitCondition { vm.genState.value is GenState.Success }
+        val state = vm.genState.value as GenState.Success
+        assertEquals("25 分钟专注计时", vm.modules.value.first { it.id == "mod-focus" }.description)
+        assertTrue(state.notice.orEmpty().contains("未返回新的模块描述"))
     }
 
     @Test
@@ -344,6 +494,11 @@ class HomeMatchFlowTest {
         /** 模拟「模型输出不符合约定」，走真实的 JSON 解析失败路径。 */
         var parseFailure = false
 
+        /** 模型在生成响应里给的描述；融合改造用它覆盖模块描述。 */
+        var generatedDescription = "计时与统计一体的专注工具"
+        var lastFusionFlag: Boolean? = null
+        var lastPreviousHtml: String? = null
+
         override suspend fun matchExistingModule(
             settings: LlmSettings,
             requirement: String,
@@ -365,13 +520,16 @@ class HomeMatchFlowTest {
             previousUsesAi: Boolean?,
             previousEmoji: String?,
             images: List<ImagePayload>,
+            fusionDescription: Boolean,
             onProgress: (GenerationProgress) -> Unit,
         ): GeneratedModule {
             generateCalls++
+            lastFusionFlag = fusionDescription
+            lastPreviousHtml = previousHtml
             onProgress(GenerationProgress(contentChars = 12, contentTail = "{\"name\":"))
             return GeneratedModule(
                 name = "新魔方",
-                description = "按愿望生成",
+                description = generatedDescription,
                 html = "<!DOCTYPE html><html><body>generated</body></html>",
             )
         }

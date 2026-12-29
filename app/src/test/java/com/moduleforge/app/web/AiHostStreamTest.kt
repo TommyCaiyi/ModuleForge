@@ -2,6 +2,8 @@ package com.moduleforge.app.web
 
 import android.os.Looper
 import com.moduleforge.app.data.LlmSettings
+import com.moduleforge.app.llm.ApiProtocol
+import com.moduleforge.app.llm.ApiProtocols
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONArray
@@ -49,7 +51,7 @@ class AiHostStreamTest {
                 baseUrl = server.url("/compatible-mode/v1").toString(),
                 model = "deepseek-v4.1-flash",
                 apiKey = "sk-test",
-            )
+            ).also { ApiProtocols.remember(it, ApiProtocol.CHAT_ENABLE_SEARCH) }
         }
     }
 

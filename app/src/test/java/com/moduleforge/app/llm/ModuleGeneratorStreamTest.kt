@@ -85,6 +85,29 @@ class ModuleGeneratorStreamTest {
     private fun nextBody(): JSONObject = JSONObject(server.takeRequest().body.readUtf8())
 
     @Test
+    fun `fusion prompt asks for an overall description in the same request`() = runBlocking {
+        enqueueSse(sse(deltaEvent(content = moduleJson), deltaEvent(finishReason = "stop")))
+
+        ModuleGenerator().generateStream(settings(), "加统计", fusionDescription = true) { }
+
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        val system = body.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue("融合提示词应要求概括整体能力", system.contains("整体能力"))
+        assertTrue(system.contains("原有能力"))
+    }
+
+    @Test
+    fun `plain prompt does not ask for an overall description`() = runBlocking {
+        enqueueSse(sse(deltaEvent(content = moduleJson), deltaEvent(finishReason = "stop")))
+
+        ModuleGenerator().generateStream(settings(), "做一个番茄钟") { }
+
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        val system = body.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertFalse(system.contains("整体能力"))
+    }
+
+    @Test
     fun `stage label stays thinking until the first content delta`() {
         assertEquals("思考中", GenerationProgress(reasoningChars = 120, reasoningTail = "想想").stageLabel)
         assertEquals("生成中", GenerationProgress(contentChars = 1, contentTail = "{").stageLabel)

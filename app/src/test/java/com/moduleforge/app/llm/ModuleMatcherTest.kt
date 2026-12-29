@@ -160,6 +160,58 @@ class ModuleMatcherTest {
     }
 
     @Test
+    fun `parses partial candidates with coverage and gaps sorted by coverage`() {
+        val modules = listOf(
+            ModuleCandidate("mod-focus", "番茄钟", "25 分钟专注计时"),
+            ModuleCandidate("mod-ledger", "记账本", "记录收支"),
+        )
+        val raw = """
+            {"match": true, "complete": false, "id": "mod-focus", "reason": "只能覆盖一部分",
+             "candidates": [
+               {"id": "mod-ledger", "reason": "只能记账", "covered": ["记录收支"],
+                "missing": ["预算提醒"], "coverage": 40},
+               {"id": "mod-focus", "reason": "能计时", "covered": ["专注计时", "休息提醒"],
+                "missing": ["统计报表"], "coverage": 66}
+             ]}
+        """.trimIndent()
+
+        val outcome = ModuleGenerator().parseMatchOutcome(raw, modules)
+
+        assertTrue(outcome is MatchOutcome.Partial)
+        val candidates = (outcome as MatchOutcome.Partial).candidates
+        assertEquals(listOf("mod-focus", "mod-ledger"), candidates.map { it.moduleId })
+        assertEquals(66, candidates[0].coverage)
+        assertEquals(listOf("统计报表"), candidates[0].missing)
+        assertEquals(listOf("专注计时", "休息提醒"), candidates[0].covered)
+    }
+
+    @Test
+    fun `complete candidate is reported as a full hit`() {
+        val modules = listOf(ModuleCandidate("mod-focus", "番茄钟", "25 分钟专注计时"))
+        val raw = """
+            {"match": true, "complete": true, "id": "mod-focus", "reason": "完全覆盖",
+             "candidates": [{"id": "mod-focus", "reason": "完全覆盖", "covered": ["专注计时"],
+                             "missing": [], "coverage": 100}]}
+        """.trimIndent()
+
+        assertEquals(
+            MatchOutcome.Hit("mod-focus", "番茄钟", "完全覆盖"),
+            ModuleGenerator().parseMatchOutcome(raw, modules),
+        )
+    }
+
+    @Test
+    fun `candidates with unknown ids are dropped`() {
+        val modules = listOf(ModuleCandidate("mod-focus", "番茄钟", "专注计时"))
+        val raw = """
+            {"match": true, "complete": false,
+             "candidates": [{"id": "mod-ghost", "reason": "不存在", "coverage": 80}]}
+        """.trimIndent()
+
+        assertEquals(MatchOutcome.None, ModuleGenerator().parseMatchOutcome(raw, modules))
+    }
+
+    @Test
     fun `parses json wrapped in prose and markdown fence`() {
         val raw = """
             好的，判断如下：

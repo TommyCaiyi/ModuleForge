@@ -75,7 +75,20 @@ sealed interface MatchOutcome {
         val moduleName: String,
         val reason: String,
     ) : MatchOutcome
+
+    /** 只覆盖了部分子需求：带每个候选的覆盖/缺口明细，供「三选一」卡片展示。 */
+    data class Partial(val candidates: List<MatchCandidate>) : MatchOutcome
 }
+
+/** 部分命中的一个候选：模块 + 覆盖点 + 缺口 + 覆盖率。 */
+data class MatchCandidate(
+    val moduleId: String,
+    val moduleName: String,
+    val reason: String,
+    val covered: List<String> = emptyList(),
+    val missing: List<String> = emptyList(),
+    val coverage: Int = 0,
+)
 
 /** 匹配过程的实时进度，用于展示「已用时」之类的进行状态。 */
 data class MatchProgress(
@@ -130,8 +143,12 @@ open class ModuleGenerator(
         previousUsesAi: Boolean? = null,
         previousEmoji: String? = null,
         images: List<ImagePayload> = emptyList(),
+        fusionDescription: Boolean = false,
     ): GeneratedModule =
-        generateStream(settings, requirement, previousHtml, previousUsesAi, previousEmoji, images) {}
+        generateStream(
+            settings, requirement, previousHtml, previousUsesAi, previousEmoji, images,
+            fusionDescription = fusionDescription,
+        ) {}
 
     /**
      * 流式生成模块；[onProgress] 会在 IO 线程被多次回调，可用于展示实时进度。
@@ -143,6 +160,8 @@ open class ModuleGenerator(
         previousUsesAi: Boolean? = null,
         previousEmoji: String? = null,
         images: List<ImagePayload> = emptyList(),
+        /** 融合改造：本次请求要求模型额外给出概括整体能力的新描述。 */
+        fusionDescription: Boolean = false,
         onProgress: (GenerationProgress) -> Unit = {},
     ): GeneratedModule = withContext(Dispatchers.IO) {
         if (settings.apiKey.isBlank()) {
@@ -152,7 +171,14 @@ open class ModuleGenerator(
             throw GenerationException("需求描述不能为空。")
         }
 
-        val messages = buildMessages(requirement, previousHtml, previousUsesAi, previousEmoji, images)
+        val messages = buildMessages(
+            requirement,
+            previousHtml,
+            previousUsesAi,
+            previousEmoji,
+            images,
+            fusionDescription = fusionDescription,
+        )
         val attempts = mutableListOf<String>()
         val searchNotices = mutableListOf<String>()
 
@@ -362,10 +388,58 @@ open class ModuleGenerator(
         val id = firstNonBlank(obj, "id", "moduleId", "module_id")?.trim().orEmpty()
         val name = firstNonBlank(obj, "name", "moduleName", "module_name", "title")?.trim().orEmpty()
         val reason = firstNonBlank(obj, "reason", "why", "explanation")?.trim().orEmpty().take(120)
+        val candidatesJson = obj.optJSONArray("candidates")
+        if (candidatesJson != null) {
+            val candidates = buildCandidates(candidatesJson, modules)
+            if (candidates.isNotEmpty()) {
+                val complete = firstBoolean(obj, "complete", "fullyMatched", "fully_matched") ?: false
+                return if (complete) {
+                    MatchOutcome.Hit(candidates[0].moduleId, candidates[0].moduleName, candidates[0].reason)
+                } else {
+                    MatchOutcome.Partial(candidates)
+                }
+            }
+        }
+
         val target = modules.firstOrNull { id.isNotBlank() && it.id == id }
             ?: modules.firstOrNull { name.isNotBlank() && it.name.trim() == name }
             ?: return MatchOutcome.None
         return MatchOutcome.Hit(target.id, target.name, reason)
+    }
+
+    /** 解析 candidates 数组；id/name 必须能在候选模块里找到，否则丢弃该条。 */
+    private fun buildCandidates(array: JSONArray, modules: List<ModuleCandidate>): List<MatchCandidate> {
+        val result = mutableListOf<MatchCandidate>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val id = firstNonBlank(item, "id", "moduleId", "module_id")?.trim().orEmpty()
+            val name = firstNonBlank(item, "name", "moduleName", "module_name", "title")?.trim().orEmpty()
+            val target = modules.firstOrNull { id.isNotBlank() && it.id == id }
+                ?: modules.firstOrNull { name.isNotBlank() && it.name.trim() == name }
+                ?: continue
+            if (result.any { it.moduleId == target.id }) continue
+            val covered = stringList(item.optJSONArray("covered")).take(4)
+            val missing = stringList(item.optJSONArray("missing")).take(4)
+            val coverage = item.optInt("coverage", -1).takeIf { it in 0..100 }
+                ?: if (covered.isEmpty() && missing.isEmpty()) 100
+                else (covered.size * 100 / (covered.size + missing.size).coerceAtLeast(1))
+            result += MatchCandidate(
+                moduleId = target.id,
+                moduleName = target.name,
+                reason = firstNonBlank(item, "reason", "why", "explanation")?.trim().orEmpty().take(120),
+                covered = covered,
+                missing = missing,
+                coverage = coverage,
+            )
+        }
+        return result.sortedByDescending { it.coverage }
+    }
+
+    private fun stringList(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return (0 until array.length())
+            .mapNotNull { array.optString(it).trim().takeIf { text -> text.isNotBlank() } }
+            .map { it.take(40) }
     }
 
     private fun firstBoolean(obj: JSONObject, vararg keys: String): Boolean? {
@@ -388,8 +462,16 @@ open class ModuleGenerator(
             - 最多选一个模块；多个都合适时选最贴切的那个。
             - 只根据给出的模块判断，不要编造列表之外的模块。
 
+            如果只是部分覆盖（模块能满足一部分子需求，但还缺关键能力），也要给出候选，并逐条说明覆盖与缺口：
+            - covered：该模块已经能满足的子需求（每条不超过 20 字，最多 4 条）；
+            - missing：该模块仍缺少的子需求（同上）；
+            - coverage：覆盖比例 0-100 的整数，按子需求条数估算；
+            - 多个候选按 coverage 从高到低排列，最多 3 个。
+
             输出必须是唯一的 JSON 对象，不要解释、不要 Markdown 代码块，结构如下：
-            {"match": true 或 false, "id": "命中模块的 id，未命中时填空字符串", "reason": "一句话说明为什么满足或不满足"}
+            {"match": true 或 false, "complete": true 表示完全覆盖, "id": "首选模块 id",
+             "reason": "一句话说明",
+             "candidates": [{"id": "模块 id", "reason": "一句话", "covered": ["..."], "missing": ["..."], "coverage": 60}]}
           """.trimIndent()
 
         val listing = modules.joinToString("\n") { module ->
@@ -971,7 +1053,17 @@ open class ModuleGenerator(
         previousUsesAi: Boolean? = null,
         previousEmoji: String? = null,
         images: List<ImagePayload> = emptyList(),
+        fusionDescription: Boolean = false,
     ): JSONArray {
+        val fusionNote = if (fusionDescription) {
+            """
+
+            这是一次「融合新需求到已有模块」的改造：description 不能只写本次新增的部分，
+            必须用一句话概括改造后模块的**整体能力**（原有能力 + 本次新需求），不超过 40 个汉字。
+            """
+        } else {
+            ""
+        }
         val system = """
             你是一名资深前端工程师，负责把用户的自然语言需求实现为一个可直接运行的单文件网页功能模块。
             输出必须是**唯一的 JSON 对象**，不要输出任何解释、Markdown 代码块标记或多余文字。
@@ -988,6 +1080,7 @@ open class ModuleGenerator(
             emoji 规则：根据模块用途挑 1 个最贴切的 emoji（工具类🧰、清单✅、相册🖼️、日历📅、文档📄、健康💪、财务💰 等）。
             只写这 1 个字符本身，不要写名称、英文单词、括号说明，也不要返回多个 emoji。
 
+            $fusionNote
             对 html 字段的硬性要求：
             1. 必须是完整文档：以 <!DOCTYPE html> 开头，包含 <html>、<head>、<body>，UTF-8 编码，并带有 <meta name="viewport" content="width=device-width, initial-scale=1">。
             2. 样式与脚本优先内联（<style>、<script>）；需要 3D、图表等能力时，允许通过 https 引用可信 CDN 上的库（three.js、d3 等）以及字体、图片。禁止 http、file:// 与不可信来源。

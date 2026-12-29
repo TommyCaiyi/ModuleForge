@@ -42,8 +42,8 @@ android {
         applicationId = "com.moduleforge.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 78
-        versionName = "1.3.9"
+        versionCode = 81
+        versionName = "1.3.12"
     }
 
     signingConfigs {
